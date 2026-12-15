@@ -14,6 +14,7 @@ from fairshare_ml.cleaning.read_commits import (
     read_whitespace_only_commits,
     validate_repo_path,
 )
+from fairshare_ml.cleaning.syntax import language_for, parse_functions
 
 KINDS = ("code", "test", "doc")
 
@@ -22,6 +23,7 @@ FEATURE_COLUMNS = [
     "code_lines", "test_lines", "doc_lines",
     "complexity_delta",
     "surviving_code", "surviving_test", "surviving_doc",
+    "duplicate_lines",
     "survival",
 ]
 
@@ -33,7 +35,7 @@ TEST_ENDINGS = (
     ".spec.js", ".spec.ts", "_test.dart", "_test.go",
 )
 
-_BLAME_HEADER = re.compile(r"^([0-9a-f]{40}) \d+ \d+", re.MULTILINE)
+_BLAME_HEADER = re.compile(r"^([0-9a-f]{40}) \d+ \d+")
 
 
 def is_doc_path(path: str) -> bool:
@@ -102,6 +104,24 @@ def _text_files(repo_path: str) -> list[str]:
     return files
 
 
+def _blame_lines(repo_path: str, path: str) -> list[tuple[str, str]]:
+    """(commit, text) for every line of a file at HEAD, in order. Empty if blame fails."""
+    blame = subprocess.run(
+        ["git", "-C", repo_path, "blame", "-w", "--line-porcelain", "HEAD", "--", path],
+        capture_output=True,
+    )
+    if blame.returncode != 0:
+        return []
+    rows, sha = [], ""
+    for line in blame.stdout.decode("utf-8", "replace").split("\n"):
+        match = _BLAME_HEADER.match(line)
+        if match:
+            sha = match.group(1)
+        elif line.startswith("\t"):
+            rows.append((sha, line[1:]))
+    return rows
+
+
 def read_survival(repo_path: str) -> pd.DataFrame:
     """
     Which commit wrote each line that is still in the final code (HEAD).
@@ -117,18 +137,54 @@ def read_survival(repo_path: str) -> pd.DataFrame:
     for path in _text_files(repo_path):
         if is_generated_path(path):
             continue
-        blame = subprocess.run(
-            ["git", "-C", repo_path, "blame", "-w", "--line-porcelain", "HEAD", "--", path],
-            capture_output=True,
-        )
-        if blame.returncode != 0:
-            continue
         kind = file_kind(path)
-        for sha in _BLAME_HEADER.findall(blame.stdout.decode("utf-8", "replace")):
-            counts[(sha, kind)] += 1
+        counts.update((sha, kind) for sha, _ in _blame_lines(repo_path, path))
 
     rows = [{"hash": h, "kind": k, "surviving_lines": n} for (h, k), n in counts.items()]
     return pd.DataFrame(rows, columns=["hash", "kind", "surviving_lines"])
+
+
+def read_duplicates(repo_path: str, order: dict) -> pd.DataFrame:
+    """
+    Lines at HEAD that sit inside a copy of a function written earlier.
+
+    Functions are compared by syntax fingerprint (see syntax.py), so renamed
+    variables, new comments and reformatting do not hide a copy; functions
+    under MIN_NODES syntax nodes are too small to count. Of identical functions
+    the earliest, judged by the commit that wrote its first line, is the
+    original and keeps its credit. Every other copy is a duplicate.
+
+    `order` maps each commit hash to its position in history (oldest first).
+    Returns one row per (commit, kind of file): hash, kind, duplicate_lines.
+    """
+    validate_repo_path(repo_path)
+
+    files, copies = {}, []
+    for path in _text_files(repo_path):
+        if is_generated_path(path) or language_for(path) is None:
+            continue
+        rows = _blame_lines(repo_path, path)
+        files[path] = rows
+        for span in parse_functions(path, "\n".join(text for _, text in rows)):
+            rank = min(order.get(sha, len(order)) for sha, _ in rows[span.start - 1:span.end])
+            copies.append((span.digest, (rank, path, span.start), span))
+
+    original: dict = {}
+    for digest, key, _ in copies:
+        original[digest] = min(key, original.get(digest, key))
+
+    duplicated: dict = {}
+    for digest, key, span in copies:
+        if key != original[digest]:
+            duplicated.setdefault(key[1], set()).update(range(span.start - 1, span.end))
+
+    counts: Counter = Counter()
+    for path, line_numbers in duplicated.items():
+        kind = file_kind(path)
+        counts.update((files[path][i][0], kind) for i in line_numbers)
+
+    rows = [{"hash": h, "kind": k, "duplicate_lines": n} for (h, k), n in counts.items()]
+    return pd.DataFrame(rows, columns=["hash", "kind", "duplicate_lines"])
 
 
 def _sum_by_kind(rows: pd.DataFrame, value: str) -> pd.DataFrame:
@@ -144,6 +200,7 @@ def build_features(
     file_changes: pd.DataFrame,
     complexity: pd.DataFrame,
     survival: pd.DataFrame,
+    duplicates: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """
     Join everything into one row per commit (columns: FEATURE_COLUMNS).
@@ -152,15 +209,27 @@ def build_features(
     file_changes - file_changes.csv rows
     complexity   - read_complexity() rows as a table
     survival     - read_survival() table
+    duplicates   - read_duplicates() table (optional)
 
-    Only code files count towards complexity_delta. 'survival' is surviving
-    lines divided by lines added (0.0 when nothing was added, never above 1.0).
+    Only code files count towards complexity_delta. Lines that sit inside a
+    duplicated function do not count as surviving, and are reported as
+    duplicate_lines. 'survival' is surviving lines divided by lines added
+    (0.0 when nothing was added, never above 1.0).
     The input tables are not modified.
     """
     added = _sum_by_kind(
         file_changes.assign(kind=file_changes["path"].map(file_kind)), "lines_added"
     ).add_suffix("_lines")
-    kept = _sum_by_kind(survival, "surviving_lines").add_prefix("surviving_")
+    duplicated = _sum_by_kind(
+        pd.DataFrame(columns=["hash", "kind", "duplicate_lines"]) if duplicates is None else duplicates,
+        "duplicate_lines",
+    )
+    kept = (
+        _sum_by_kind(survival, "surviving_lines")
+        .sub(duplicated, fill_value=0)
+        .clip(lower=0)
+        .add_prefix("surviving_")
+    )
 
     code_complexity = (
         complexity[complexity["path"].map(file_kind) == "code"]
@@ -172,8 +241,9 @@ def build_features(
         .join(added, on="hash")
         .join(code_complexity, on="hash")
         .join(kept, on="hash")
+        .join(duplicated.sum(axis=1).rename("duplicate_lines"), on="hash")
     )
-    numbers = [*added.columns, "complexity_delta", *kept.columns]
+    numbers = [*added.columns, "complexity_delta", *kept.columns, "duplicate_lines"]
     out[numbers] = out[numbers].astype(float).fillna(0).astype(int)
 
     lines_added = out[added.columns].sum(axis=1)
@@ -203,4 +273,5 @@ def extract_features(repo_path: str, commits: list[dict] | None = None) -> pd.Da
     complexity = pd.DataFrame(
         read_complexity(repo_path), columns=["hash", "path", "complexity_delta"]
     )
-    return build_features(flagged, file_changes, complexity, read_survival(repo_path))
+    duplicates = read_duplicates(repo_path, {c["hash"]: i for i, c in enumerate(commits)})
+    return build_features(flagged, file_changes, complexity, read_survival(repo_path), duplicates)

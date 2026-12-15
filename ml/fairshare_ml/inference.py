@@ -107,9 +107,9 @@ def analyze_repository(request: dict) -> dict:
     facet is 0.0 and 'warnings' contains 'insufficient_data'.
     'unmapped_authors' is added when a commit author is not in the member
     list. Member flags (shown openly, they do not change the score):
-    'generated_files' (committed lock files or build output), 'whitespace_only'
-    (a commit that only changed whitespace) and 'split_commits' (a burst of
-    tiny commits).
+    'duplicated_code' (copied a function written earlier), 'generated_files'
+    (committed lock files or build output), 'whitespace_only' (a commit that
+    only changed whitespace) and 'split_commits' (a burst of tiny commits).
 
     Raises ValueError for a malformed request, and the errors of
     read_commits() (FileNotFoundError, NotADirectoryError, ValueError) for a
@@ -133,6 +133,7 @@ def analyze_repository(request: dict) -> dict:
     counted = scored[(scored["flag"] == "substantive") & scored["member_id"].notna()]
     dates = {c["hash"]: c["author_date"] for c in commits}
     flagged_by = {
+        "duplicated_code": set(scored.loc[scored["duplicate_lines"] > 0, "member_id"].dropna()),
         "generated_files": set(scored.loc[scored["flag"] == "generated", "member_id"].dropna()),
         "whitespace_only": set(scored.loc[scored["flag"] == "no_op", "member_id"].dropna()),
         "split_commits": split_commit_members(
