@@ -1,6 +1,7 @@
 import pandas as pd
 
 MODEL_VERSION = "lite-0.1"
+MODEL_VERSION_REVIEWS = "lite-0.2"  # used when the request carries reviews
 
 COMPLEXITY_WEIGHT = 5.0
 MAX_COMPLEXITY_DENSITY = 0.3
@@ -61,6 +62,25 @@ def score_members(points: pd.DataFrame) -> pd.DataFrame:
     scores["testing"] = _share(points["test_points"])
     scores["docs"] = _share(points["doc_points"])
     scores["coordination"] = 0.0
+    return scores
+
+
+def score_members_with_reviews(points: pd.DataFrame) -> pd.DataFrame:
+    """
+    Like score_members, but review and coordination points count too.
+
+    Input : one row per member with code_points, test_points, doc_points, review_points and
+            coordination_points.
+    Output: share (part of ALL five kinds of points) and the five facets, each the member's part
+            of that kind of points. All 0.0 for a kind nobody earned.
+    """
+    scores = pd.DataFrame(index=points.index)
+    scores["share"] = _share(points[POINT_COLUMNS + ["review_points", "coordination_points"]].sum(axis=1))
+    scores["code"] = _share(points["code_points"])
+    scores["review"] = _share(points["review_points"])
+    scores["testing"] = _share(points["test_points"])
+    scores["docs"] = _share(points["doc_points"])
+    scores["coordination"] = _share(points["coordination_points"])
     return scores
 
 

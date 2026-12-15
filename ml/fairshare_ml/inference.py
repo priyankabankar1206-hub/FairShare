@@ -3,15 +3,18 @@ from datetime import date
 import pandas as pd
 
 from fairshare_ml.cleaning.features import extract_features
-from fairshare_ml.cleaning.read_commits import read_commits
+from fairshare_ml.cleaning.read_commits import FILE_CHANGE_COLUMNS, read_commits, read_file_changes
 from fairshare_ml.scoring.flags import split_commit_members
 from fairshare_ml.scoring.lite import (
     MODEL_VERSION,
+    MODEL_VERSION_REVIEWS,
     POINT_COLUMNS,
     commit_points,
     evidence_reason,
     score_members,
+    score_members_with_reviews,
 )
+from fairshare_ml.scoring.review import check_reviews, review_and_coordination
 
 MAX_EVIDENCE = 5
 FACETS = ("code", "review", "testing", "docs", "coordination")
@@ -61,6 +64,9 @@ def _check_request(request: dict) -> None:
     if not isinstance(members, list) or not members:
         raise ValueError("request needs a non-empty list 'members'")
 
+    if request.get("reviews") is not None:
+        check_reviews(request["reviews"])
+
     seen_ids: set[str] = set()
     seen_emails: set[str] = set()
     for member in members:
@@ -98,6 +104,9 @@ def analyze_repository(request: dict) -> dict:
       repo_path  - folder of the cloned repository
       members    - [{"member_id": "m_1", "emails": ["a@uni.edu", ...]}, ...]
                    every email a member has committed with, bots left out
+    reviews    - optional, see scoring/review.py. When present the review and coordination
+                 facets are real, they count in the share, and model_version is 'lite-0.2'
+                 (flag 'rubber_stamp_reviews' added). When absent: 'lite-0.1', both facets 0.0.
     Other fields (repo_url, head_commit_sha, week_number, extra_parameters)
     are accepted and ignored for now.
 
@@ -141,7 +150,18 @@ def analyze_repository(request: dict) -> dict:
         ),
     }
     points = counted.groupby("member_id")[POINT_COLUMNS].sum().reindex(member_ids, fill_value=0.0)
-    scores = score_members(points)
+    reviews = request.get("reviews")
+    if reviews is None:
+        scores, version = score_members(points), MODEL_VERSION
+    else:
+        extra, rubber_stamp = review_and_coordination(
+            reviews, counted,
+            pd.DataFrame(read_file_changes(request["repo_path"]), columns=FILE_CHANGE_COLUMNS),
+            dates, member_ids,
+        )
+        scores = score_members_with_reviews(points.join(extra))
+        version = MODEL_VERSION_REVIEWS
+        flagged_by["rubber_stamp_reviews"] = rubber_stamp
     insufficient = len(counted) < 2 or points.to_numpy().sum() == 0
     if insufficient:
         scores = scores * 0.0
@@ -171,7 +191,7 @@ def analyze_repository(request: dict) -> dict:
 
     return {
         "team_id": request["team_id"],
-        "model_version": MODEL_VERSION,
+        "model_version": version,
         "as_of": as_of,
         "members": reports,
         "imbalance": {"gini": gini, "label": imbalance_label(gini)},

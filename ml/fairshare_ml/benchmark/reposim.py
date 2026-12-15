@@ -1,6 +1,6 @@
 import random
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fairshare_ml.benchmark.sim_config import (
@@ -66,13 +66,18 @@ class Commit:
 
 @dataclass
 class Simulation:
-    """Everything RepoSim produced: people, history, reviews and what was written."""
+    """Everything RepoSim produced: people, history, reviews and what was written.
+
+    pull_requests is empty for plain simulations; inject_real_work() adds one record per injected
+    pull request: number, author, reviewers, commits (indexes), week, merged, review_rounds.
+    """
 
     people: list
     commits: list
     reviews: list
     functions: list
     sections: list
+    pull_requests: list = field(default_factory=list)
 
 
 def render_function(func: Func) -> str:
