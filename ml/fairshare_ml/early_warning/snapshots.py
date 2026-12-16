@@ -49,9 +49,9 @@ def replay_weekly(request: dict) -> list[dict]:
     tmp = tempfile.mkdtemp(prefix="fairshare_replay_")
     try:
         clone = str(Path(tmp) / "clone")
-        subprocess.run(["git", "clone", "-q", "--no-hardlinks", repo, clone], check=True, capture_output=True)
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", "-c", "core.autocrlf=false", repo, clone], check=True, capture_output=True)
         for week, sha in week_cutoffs(commits):
-            _git(clone, "-c", "core.autocrlf=false", "checkout", "-q", "--detach", sha)
+            _git(clone, "-c", "core.autocrlf=false", "checkout", "-q", "-f", "--detach", sha)
             result = analyze_repository({**request, "repo_path": clone})
             result["week"] = week
             result["commits_so_far"] = order[sha] + 1
@@ -59,3 +59,22 @@ def replay_weekly(request: dict) -> list[dict]:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return results
+
+
+def iter_weekly_checkouts(repo_path: str):
+    """
+    Yield (week, commits_so_far, clone_path) for each week of history, with a temporary clone
+    checked out at the last commit of that week. The clone is reused and removed afterwards, so
+    use each path only inside the loop body. Same weeks as replay_weekly.
+    """
+    commits = read_commits(repo_path)
+    order = {c["hash"]: i for i, c in enumerate(commits)}
+    tmp = tempfile.mkdtemp(prefix="fairshare_weekly_")
+    try:
+        clone = str(Path(tmp) / "clone")
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", "-c", "core.autocrlf=false", repo_path, clone], check=True, capture_output=True)
+        for week, sha in week_cutoffs(commits):
+            _git(clone, "-c", "core.autocrlf=false", "checkout", "-q", "-f", "--detach", sha)
+            yield week, order[sha] + 1, clone
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

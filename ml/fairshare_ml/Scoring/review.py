@@ -90,6 +90,31 @@ def rubber_stampers(reviews: list[dict], member_ids: list[str]) -> set[str]:
     }
 
 
+def coedit_pairs(counted: pd.DataFrame, file_changes: pd.DataFrame, dates: dict) -> list[tuple]:
+    """
+    Pairs of members who edited the same code or test file within COEDIT_DAYS days.
+
+    Returns [(member_a, member_b, path, date)] with member_a < member_b, one entry per
+    (pair, file) holding the LATEST time the two were linked through that file. Sorted for a
+    stable order. counted needs columns hash and member_id; dates maps a commit hash to its
+    timezone-aware author date.
+    """
+    edits = file_changes[["hash", "path"]].merge(counted[["hash", "member_id"]], on="hash")
+    edits = edits[edits["path"].map(file_kind).isin(["code", "test"])]
+    window = timedelta(days=COEDIT_DAYS)
+    latest: dict = {}
+    for path, group in edits.assign(date=edits["hash"].map(dates)).groupby("path"):
+        events = sorted(zip(group["date"], group["member_id"]), key=lambda e: e[0])
+        for i, (date, member) in enumerate(events):
+            for earlier_date, other in reversed(events[:i]):
+                if date - earlier_date > window:
+                    break
+                if other != member:
+                    key = (min(member, other), max(member, other), path)
+                    latest[key] = max(latest.get(key, date), date)
+    return sorted((a, b, path, date) for (a, b, path), date in latest.items())
+
+
 def coordination_links(
     counted: pd.DataFrame, file_changes: pd.DataFrame, dates: dict, reviews: list[dict], member_ids: list[str]
 ) -> dict[str, set[str]]:
@@ -106,18 +131,9 @@ def coordination_links(
         links[review["reviewer"]].add(review["author"])
         links[review["author"]].add(review["reviewer"])
 
-    edits = file_changes[["hash", "path"]].merge(counted[["hash", "member_id"]], on="hash")
-    edits = edits[edits["path"].map(file_kind).isin(["code", "test"])]
-    window = timedelta(days=COEDIT_DAYS)
-    for _, group in edits.assign(date=edits["hash"].map(dates)).groupby("path"):
-        events = sorted(zip(group["date"], group["member_id"]), key=lambda e: e[0])
-        for i, (date, member) in enumerate(events):
-            for earlier_date, other in reversed(events[:i]):
-                if date - earlier_date > window:
-                    break
-                if other != member:
-                    links[member].add(other)
-                    links[other].add(member)
+    for a, b, _, _ in coedit_pairs(counted, file_changes, dates):
+        links[a].add(b)
+        links[b].add(a)
     return links
 
 

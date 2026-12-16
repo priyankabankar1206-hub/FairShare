@@ -135,7 +135,10 @@ def test_authorship_flags_a_function_in_the_wrong_style():
 
 
 def test_info_nce_prefers_matching_pairs():
-    torch = pytest.importorskip("torch")
+    try:
+        import torch
+    except Exception as error:  # missing, or installed but broken
+        pytest.skip(f"torch is not usable here: {error}")
     from fairshare_ml.encoder.contrastive import info_nce
     a = torch.eye(4)
     assert info_nce(a, a).item() < info_nce(a, a.flip(0)).item()

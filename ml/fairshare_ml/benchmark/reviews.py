@@ -19,3 +19,33 @@ def reviews_for(sim: Simulation) -> list[dict]:
         }
         for r in sim.reviews
     ]
+
+
+def pull_requests_for(sim: Simulation, repo_path: str) -> list[dict]:
+    """
+    One pull request record per simulated review, in the `pull_requests` request format.
+
+    The number equals the reviewed commit's index (the same number reviews_for uses as `pr`).
+    A review that belongs to an injected pull request lists all of that request's commits.
+    Needs the repository written by write_repo so commit indexes can be turned into hashes.
+    """
+    import subprocess
+    from datetime import datetime, timezone
+
+    shas = subprocess.run(["git", "-C", repo_path, "log", "--reverse", "--format=%H"],
+                          capture_output=True, text=True, check=True).stdout.split()
+    injected = {pr["commits"][-1]: pr for pr in sim.pull_requests}
+    out = []
+    for r in sim.reviews:
+        commit = sim.commits[r["commit"]]
+        opened = datetime.fromtimestamp(commit.when, timezone.utc)
+        merged = datetime.fromtimestamp(commit.when + 3600, timezone.utc)
+        pr = injected.get(r["commit"])
+        indexes = pr["commits"] if pr else [r["commit"]]
+        out.append({
+            "number": r["commit"], "author": f"m_{r['author']}", "opened_at": opened.isoformat(),
+            "merged_at": merged.isoformat(), "state": "merged", "additions": 0, "deletions": 0,
+            "review_rounds": pr["review_rounds"] if pr else 1,
+            "commits": [shas[i] for i in indexes], "closes": [],
+        })
+    return out
