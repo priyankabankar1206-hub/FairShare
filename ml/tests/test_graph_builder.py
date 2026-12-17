@@ -18,6 +18,8 @@ from tests.helpers import init_repo
 AUTHORED, MODIFIES, OPENED, REVIEWED, CONTAINS, CLOSES, DEPENDS, COEDITS = EDGE_TYPES
 GAMER = "person2@sim.test"
 
+pytestmark = pytest.mark.slow
+
 
 @pytest.fixture(scope="module")
 def sim():

@@ -16,6 +16,8 @@ from tests.helpers import git, init_repo
 GAMER = "person2@sim.test"
 PROFILES = ["steady", "heavy_lifter", "gamer", "reviewer"]
 
+pytestmark = pytest.mark.slow
+
 
 @pytest.fixture(scope="module")
 def sim():
