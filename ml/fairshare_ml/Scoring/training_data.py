@@ -23,6 +23,7 @@ from fairshare_ml.benchmark.injection import inject_real_work
 from fairshare_ml.benchmark.reposim import ground_truth, members_for, simulate, write_repo
 from fairshare_ml.benchmark.reviews import pull_requests_for, reviews_for
 from fairshare_ml.benchmark.sim_config import PROFILES
+from fairshare_ml.encoder.embeddings import embed_repository, make_encoder
 from fairshare_ml.graph.graph_builder import RepoGraph, build_graph
 
 COMMON = ["steady", "steady", "heavy_lifter", "reviewer", "tester", "late_starter"]
@@ -54,6 +55,12 @@ def injection_for_margin(sim, person: int, margin: float, seed: int):
     return plus
 
 
+def _graph(request: dict, encoder, cache_dir) -> RepoGraph:
+    """Graph of a repository, with code-change vectors when an encoder is given."""
+    vectors = embed_repository(request["repo_path"], encoder, cache_dir) if encoder is not None else None
+    return build_graph(request, embeddings=vectors)
+
+
 def _request(sim, repo: str, tag: str, index_map=None) -> dict:
     return {"team_id": tag, "repo_path": repo, "members": members_for(sim), "reviews": reviews_for(sim),
             "pull_requests": pull_requests_for(sim, repo, index_map)}
@@ -67,23 +74,27 @@ def _t1_index_map(original: list, rewritten: list):
 
 
 def build_example(out_dir, profiles: list[str], seed: int, transforms=tuple(TRANSFORMS), margin: float = 0.05,
-                  weeks: int = 12) -> dict:
+                  weeks: int = 12, encoder: str | None = None) -> dict:
     """
     Write one example to out_dir (must not exist) and return its meta dict.
 
     transforms - which of T1..T8 to include; each is played by a random person of the team
     margin     - see injection_for_margin
+    encoder    - None, or an encoder spec ('hashing', 'hf:<model>') for make_encoder: every graph then
+                 carries code-change vectors (cached in <out_dir>/embeddings, shared by all its graphs)
     """
     out = Path(out_dir)
     out.mkdir(parents=True)
     rng = random.Random(f"example:{seed}")
     sim = simulate(profiles, seed, weeks=weeks)
     meta = {"profiles": profiles, "seed": seed, "weeks": weeks, "margin": margin, "transforms": {},
-            "skipped": {}, "truth_base": truth_shares(sim)}
+            "skipped": {}, "truth_base": truth_shares(sim), "encoder": encoder}
+    model = make_encoder(encoder) if encoder else None
+    cache = out / "embeddings"
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         repo = str(write_repo(sim, tmp / "base"))
-        build_graph(_request(sim, repo, f"base_{seed}")).save(out / "base.npz")
+        _graph(_request(sim, repo, f"base_{seed}"), model, cache).save(out / "base.npz")
         original = load_history(repo)
         authors = {r.author_email for r in original}
         committers = [p.index for p in sim.people if p.email in authors]  # a transform needs a commit to work on
@@ -96,13 +107,13 @@ def build_example(out_dir, profiles: list[str], seed: int, transforms=tuple(TRAN
                 meta["skipped"][name] = str(error)
                 continue
             index_map = _t1_index_map(original, load_history(str(gamed))) if name == "T1" else None
-            build_graph(_request(sim, str(gamed), f"{name}_{seed}", index_map)).save(out / f"{name}.npz")
+            _graph(_request(sim, str(gamed), f"{name}_{seed}", index_map), model, cache).save(out / f"{name}.npz")
             meta["transforms"][name] = person
 
         person = rng.randrange(len(sim.people))
         plus = injection_for_margin(sim, person, margin, seed)
         plus_repo = str(write_repo(plus, tmp / "plus"))
-        build_graph(_request(plus, plus_repo, f"plus_{seed}")).save(out / "plus.npz")
+        _graph(_request(plus, plus_repo, f"plus_{seed}"), model, cache).save(out / "plus.npz")
         meta["person_plus"], meta["truth_plus"] = person, truth_shares(plus)
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     return meta
@@ -121,17 +132,18 @@ def load_example(path) -> dict:
 
 
 def _build_task(args):
-    out_dir, profiles, seed, transforms, margin, weeks = args
-    build_example(out_dir, profiles, seed, transforms, margin, weeks)
+    out_dir, profiles, seed, transforms, margin, weeks, encoder = args
+    build_example(out_dir, profiles, seed, transforms, margin, weeks, encoder)
     return seed
 
 
 def build_corpus(out_dir, n: int, seed: int = 0, transforms=tuple(TRANSFORMS), margin: float = 0.05,
-                 weeks: int = 12, workers: int = 1) -> list[Path]:
+                 weeks: int = 12, workers: int = 1, encoder: str | None = None) -> list[Path]:
     """
     Build examples ex_00000 ... ex_{n-1} in out_dir. Examples that already exist and are complete
     (have meta.json) are kept, so an interrupted run can simply be started again.
     Returns the folders of all n examples. Use workers > 1 to build several at once.
+    encoder: see build_example (a spec text, so it can be sent to the worker processes).
     """
     assert all(p in PROFILES for p in COMMON + RISKY)
     out_dir = Path(out_dir)
@@ -147,7 +159,7 @@ def build_corpus(out_dir, n: int, seed: int = 0, transforms=tuple(TRANSFORMS), m
         if folder.exists():  # an interrupted example: start it again
             import shutil
             shutil.rmtree(folder)
-        tasks.append((str(folder), profiles, example_seed, transforms, margin, weeks))
+        tasks.append((str(folder), profiles, example_seed, transforms, margin, weeks, encoder))
     if workers > 1 and len(tasks) > 1:
         with ProcessPoolExecutor(workers) as pool:
             list(pool.map(_build_task, tasks))

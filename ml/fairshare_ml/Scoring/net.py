@@ -94,7 +94,8 @@ class FairShareNet(nn.Module):
                 if semantic.shape[1] != self.config.semantic_dim:
                     raise ValueError(f"commits carry {semantic.shape[1]}-number vectors, "
                                      f"the model expects {self.config.semantic_dim}")
-                features = torch.cat([features, semantic], dim=1)
+                # stored vectors have length 1; scale them so each number is about as big as the other inputs
+                features = torch.cat([features, semantic * math.sqrt(semantic.shape[1])], dim=1)
             h = self.input[node_type](features)
             if node_type in WEEK_TYPES and h.shape[0]:
                 h = h + self.week(data[node_type].week.clamp(0, self.config.max_week))
