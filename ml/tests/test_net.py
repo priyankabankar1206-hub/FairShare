@@ -10,7 +10,7 @@ from fairshare_ml.benchmark.reposim import members_for, simulate, write_repo
 from fairshare_ml.benchmark.reviews import pull_requests_for, reviews_for
 from fairshare_ml.graph.graph_builder import build_graph
 from fairshare_ml.scoring.losses import (
-    LossWeights, invariance_loss, kl_divergence, normalise, peer_loss, sensitivity_loss, total_loss,
+    LossWeights, invariance_loss, kl_divergence, normalise, peer_loss, removal_loss, sensitivity_loss, total_loss,
 )
 from fairshare_ml.scoring.net import (
     FACETS, MODEL_EDGE_TYPES, FairShareNet, NetConfig, load_model, save_model, score_graph, with_reverse_edges,
@@ -75,8 +75,7 @@ class TestForward:
 
     def test_renaming_people_only_reorders_the_output(self, model, request_, graph):
         swapped = copy.deepcopy(request_)
-        swapped["members"][0]["emails"], swapped["members"][1]["emails"] = (
-            request_["members"][1]["emails"], request_["members"][0]["emails"])
+        swapped["members"] = [request_["members"][1], request_["members"][0], *request_["members"][2:]]   # same people, new order
         a, b = model(graph.to_heterodata())["share"], model(build_graph(swapped).to_heterodata())["share"]
         assert b.tolist() == pytest.approx(a[[1, 0, 2, 3]].tolist(), abs=1e-5)
 
@@ -163,6 +162,20 @@ class TestLosses:
         plus = torch.tensor([0.4 + rise, 0.6 - rise])
         assert float(sensitivity_loss(base, plus, 0, 0.05)) == pytest.approx(expected, abs=1e-6)
 
+    @pytest.mark.parametrize("fall, expected", [(0.10, 0.0), (0.05, 0.0), (0.02, 0.03), (0.0, 0.05), (-0.04, 0.09)])
+    def test_removal_is_the_mirror_of_sensitivity(self, fall, expected):
+        base = torch.tensor([0.6, 0.4])
+        minus = torch.tensor([0.6 - fall, 0.4 + fall])
+        assert float(removal_loss(base, minus, 0, 0.05)) == pytest.approx(expected, abs=1e-6)
+
+    def test_removal_enters_the_total_with_its_weight(self):
+        base = torch.tensor([0.5, 0.5], requires_grad=True)
+        minus = torch.tensor([0.5, 0.5])
+        loss, parts = total_loss(base, [], None, None, LossWeights(0, 0, 0, 0, removal=4.0), margin=0.05, minus=minus, person_minus=1)
+        assert parts["removal"] == pytest.approx(0.05) and float(loss.detach()) == pytest.approx(0.2, abs=1e-6)
+        loss.backward()
+        assert base.grad[1] < 0                      # raising the share of the person who lost work lowers the loss
+
     def test_peer_and_truth_targets_are_rescaled(self):
         assert float(peer_loss(self.P, self.P * 7)) == pytest.approx(0.0, abs=1e-6)
         assert normalise(torch.tensor([2.0, 2.0, -1.0])).tolist() == [0.5, 0.5, 0.0]
@@ -176,7 +189,7 @@ class TestLosses:
         loss.backward()
         assert base.grad is not None
         none, parts = total_loss(base.detach(), [], None, None, LossWeights())
-        assert float(none) == 0.0 and set(parts) == {"invariance", "sensitivity", "truth", "peer"}
+        assert float(none) == 0.0 and set(parts) == {"invariance", "sensitivity", "truth", "peer", "removal"}
 
     def test_truth_and_peer_enter_with_their_weights(self):
         base = torch.tensor([0.5, 0.5])

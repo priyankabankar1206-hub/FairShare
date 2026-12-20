@@ -123,6 +123,14 @@ def file_row(path: str, before, after) -> dict:
     }
 
 
+def _source(changed, attribute: str):
+    """A changed file's text, or None when git cannot supply it (a submodule, a missing object)."""
+    try:
+        return getattr(changed, attribute)
+    except Exception:
+        return None
+
+
 def read_code_features(repo_path: str) -> pd.DataFrame:
     """One row per changed file per commit (columns: ROW_COLUMNS). Merge commits give no rows."""
     validate_repo_path(repo_path)
@@ -130,7 +138,7 @@ def read_code_features(repo_path: str) -> pd.DataFrame:
     for commit in Repository(repo_path).traverse_commits():
         for changed in commit.modified_files:
             path = (changed.new_path or changed.old_path).replace("\\", "/")
-            rows.append({"hash": commit.hash, **file_row(path, changed.source_code_before, changed.source_code)})
+            rows.append({"hash": commit.hash, **file_row(path, _source(changed, "source_code_before"), _source(changed, "source_code"))})
     return pd.DataFrame(rows, columns=ROW_COLUMNS)
 
 

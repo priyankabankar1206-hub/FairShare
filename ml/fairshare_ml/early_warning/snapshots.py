@@ -1,11 +1,11 @@
 """Weekly replay of a repository: what would the scores have looked like at the end of each week?"""
-import shutil
 import subprocess
 import tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fairshare_ml.cleaning.read_commits import read_commits
+from fairshare_ml.fsutil import remove_tree
 from fairshare_ml.inference import analyze_repository
 
 
@@ -33,6 +33,19 @@ def week_cutoffs(commits: list[dict]) -> list[tuple[int, str]]:
     return out
 
 
+def _reviews_until(request: dict, moment) -> dict:
+    """{'reviews': those submitted by `moment`} (reviews without a submitted_at are kept), or {} if the request has none."""
+    if request.get("reviews") is None:
+        return {}
+    def happened(review):
+        when = review.get("submitted_at")
+        if not when:
+            return True
+        when = datetime.fromisoformat(when.replace("Z", "+00:00"))
+        return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)) <= moment
+    return {"reviews": [r for r in request["reviews"] if happened(r)]}
+
+
 def replay_weekly(request: dict) -> list[dict]:
     """
     Run analyze_repository on the repository as it stood at the end of each week.
@@ -44,6 +57,7 @@ def replay_weekly(request: dict) -> list[dict]:
     """
     repo = request["repo_path"]
     commits = read_commits(repo)
+    start = commits[0]["author_date"] if commits else None
     order = {c["hash"]: i for i, c in enumerate(commits)}
     results = []
     tmp = tempfile.mkdtemp(prefix="fairshare_replay_")
@@ -52,12 +66,12 @@ def replay_weekly(request: dict) -> list[dict]:
         subprocess.run(["git", "clone", "-q", "--no-hardlinks", "-c", "core.autocrlf=false", repo, clone], check=True, capture_output=True)
         for week, sha in week_cutoffs(commits):
             _git(clone, "-c", "core.autocrlf=false", "checkout", "-q", "-f", "--detach", sha)
-            result = analyze_repository({**request, "repo_path": clone})
+            result = analyze_repository({**request, "repo_path": clone, **_reviews_until(request, start + timedelta(days=7 * week))})
             result["week"] = week
             result["commits_so_far"] = order[sha] + 1
             results.append(result)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_tree(tmp)
     return results
 
 
@@ -77,4 +91,4 @@ def iter_weekly_checkouts(repo_path: str):
             _git(clone, "-c", "core.autocrlf=false", "checkout", "-q", "-f", "--detach", sha)
             yield week, order[sha] + 1, clone
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_tree(tmp)

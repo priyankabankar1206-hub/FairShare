@@ -8,7 +8,11 @@ def reviews_for(sim: Simulation) -> list[dict]:
 
     Comments are 1 to 3, chosen from the commit index so the output is always the same.
     Reviewer and author use the member ids from reposim.members_for ('m_<index>').
+    submitted_at is one hour after the reviewed commit (ISO time), so weekly replays and graphs can
+    leave out reviews that had not happened yet.
     """
+    from datetime import datetime, timezone
+
     return [
         {
             "pr": r["commit"],
@@ -16,6 +20,7 @@ def reviews_for(sim: Simulation) -> list[dict]:
             "author": f"m_{r['author']}",
             "comments": 1 + r["commit"] % 3,
             "state": "approved",
+            "submitted_at": datetime.fromtimestamp(sim.commits[r["commit"]].when + 3600, timezone.utc).isoformat(),
         }
         for r in sim.reviews
     ]

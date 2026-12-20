@@ -192,12 +192,21 @@ class _Project:
         return MESSAGES[kind], self._changes(targets)
 
 
-def simulate(profile_names: list, seed: int, weeks: int = WEEKS) -> Simulation:
+def simulate(profile_names: list, seed: int, weeks: int = WEEKS, independent: bool = False,
+             omit_person: int | None = None, omit_fraction: float = 1.0) -> Simulation:
     """
     Simulate a team project and return its full history and what was written.
 
     profile_names: one profile name per person (see sim_config.PROFILES).
-    The same names and seed always give exactly the same simulation.
+    The same arguments always give exactly the same simulation.
+
+    independent   - give every event its own random stream (seeded by the event's number), so that
+                    leaving one event out does not change the randomness of the others. The default
+                    False keeps the original single stream (and the original histories).
+    omit_person   - the 'mirror' of real-work injection: this person's substantive commits (code,
+                    tests, docs) are not made, each with probability omit_fraction. Needs
+                    independent=True. Everything else about the team's events stays the same, but
+                    choices that depend on what exists (which function gets a test) can differ.
     """
     if not profile_names:
         raise ValueError("at least one profile is needed")
@@ -208,6 +217,13 @@ def simulate(profile_names: list, seed: int, weeks: int = WEEKS) -> Simulation:
         raise ValueError(f"unknown profile(s): {unknown}")
     if weeks < 1:
         raise ValueError("weeks must be at least 1")
+    if omit_person is not None:
+        if not independent:
+            raise ValueError("omit_person needs independent=True, so the other events stay the same")
+        if not 0 <= omit_person < len(profile_names):
+            raise ValueError(f"unknown person: {omit_person}")
+        if not 0.0 <= omit_fraction <= 1.0:
+            raise ValueError("omit_fraction must be between 0 and 1")
 
     rng = random.Random(seed)
     people = [
@@ -227,12 +243,18 @@ def simulate(profile_names: list, seed: int, weeks: int = WEEKS) -> Simulation:
 
     project = _Project(rng)
     commits, reviews = [], []
-    for when, index in events:
+    for number, (when, index) in enumerate(events):
+        if independent:
+            project.rng = rng = random.Random(f"{seed}:event:{number}")
         profile = people[index].profile
         kinds, weights = zip(*profile.mix)
         kind = rng.choices(kinds, weights)[0]
+        if omit_person == index and kind in REVIEWABLE and rng.random() < omit_fraction:
+            continue
         result = project.apply(kind, index, profile)
         if result is None:
+            if omit_person == index:
+                continue
             kind = "code"
             result = project.apply("code", index, profile)
         message, changes = result

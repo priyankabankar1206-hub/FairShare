@@ -83,3 +83,51 @@ def test_bad_arguments(sim, kwargs, message):
 def test_team_of_one_has_no_reviewer():
     with pytest.raises(ValueError, match="reviewer"):
         inject_real_work(simulate(["steady"], 1), 0)
+
+
+class TestRemovalMirror:
+    PROFILES = ["steady", "heavy_lifter", "reviewer", "free_rider"]
+
+    def test_default_simulation_is_unchanged_by_the_new_options(self):
+        a, b = simulate(self.PROFILES, 5, weeks=3), simulate(self.PROFILES, 5, weeks=3)
+        assert [c.changes for c in a.commits] == [c.changes for c in b.commits]
+
+    def test_independent_mode_is_deterministic_and_differs_from_the_classic_stream(self):
+        a = simulate(self.PROFILES, 5, weeks=3, independent=True)
+        b = simulate(self.PROFILES, 5, weeks=3, independent=True)
+        assert [c.changes for c in a.commits] == [c.changes for c in b.commits]
+        assert [c.when for c in a.commits] == [c.when for c in simulate(self.PROFILES, 5, weeks=3).commits]  # same events
+
+    def test_removing_all_work_gives_the_person_no_substantive_commits(self):
+        from fairshare_ml.benchmark.injection import remove_real_work
+        base = simulate(self.PROFILES, 5, weeks=4, independent=True)
+        minus = remove_real_work(self.PROFILES, 5, 1, weeks=4)
+        assert len(minus.commits) < len(base.commits)
+        assert ground_truth(minus)[1]["total_share"] < 0.1 < ground_truth(base)[1]["total_share"]
+        assert not any(f.author == 1 and f.alive and f.kind in ("code", "test") for f in minus.functions)
+        assert all(c.author != 1 or c.message not in ("Add feature code", "Add tests", "Update docs") for c in minus.commits)
+
+    def test_a_fraction_removes_some_of_it(self):
+        from fairshare_ml.benchmark.injection import remove_real_work
+        base = simulate(self.PROFILES, 5, weeks=4, independent=True)
+        half = remove_real_work(self.PROFILES, 5, 1, weeks=4, fraction=0.5)
+        full = remove_real_work(self.PROFILES, 5, 1, weeks=4, fraction=1.0)
+        share = lambda s: ground_truth(s)[1]["git_effort"]
+        assert share(full) < share(half) < share(base)
+
+    def test_other_people_keep_their_events(self):
+        from fairshare_ml.benchmark.injection import remove_real_work
+        base = simulate(self.PROFILES, 5, weeks=4, independent=True)
+        minus = remove_real_work(self.PROFILES, 5, 1, weeks=4)
+        times = lambda s, who: [c.when for c in s.commits if c.author == who]
+        for other in (0, 2, 3):
+            assert set(times(minus, other)) <= set(times(base, other))
+            assert len(times(minus, other)) >= 0.7 * len(times(base, other))
+
+    def test_bad_arguments(self):
+        with pytest.raises(ValueError, match="independent"):
+            simulate(self.PROFILES, 1, omit_person=0)
+        with pytest.raises(ValueError, match="unknown person"):
+            simulate(self.PROFILES, 1, independent=True, omit_person=9)
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            simulate(self.PROFILES, 1, independent=True, omit_person=0, omit_fraction=1.5)

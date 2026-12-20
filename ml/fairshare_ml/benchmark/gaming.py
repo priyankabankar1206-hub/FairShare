@@ -147,7 +147,7 @@ def find_person(records: list[Record], email: str) -> Person:
     for record in records:
         if record.author_email == email:
             return Person(record.author_name, record.author_email)
-    raise ValueError(f"no commit by {email}")
+    raise ValueError(f"no commit by {email} on the first-parent history (a pull-request-merge workflow keeps most commits off it)")
 
 
 def _is_text(data) -> bool:

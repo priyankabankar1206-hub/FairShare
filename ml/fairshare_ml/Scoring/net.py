@@ -28,7 +28,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch_geometric.nn import HGTConv
+from torch_geometric.nn import HGTConv, SAGEConv
 
 from fairshare_ml.graph.graph_builder import EDGE_TYPES, NODE_FEATURES, NODE_TYPES
 
@@ -60,10 +60,13 @@ class NetConfig:
     semantic_dim: int = 0
     facet_hidden: int = 32
     max_week: int = 64
+    use_week: bool = True     # False: no week embedding (an ablation)
 
 
 class FairShareNet(nn.Module):
     """See the module docstring."""
+
+    MODEL_TYPE = "hgt"
 
     def __init__(self, config: NetConfig | None = None):
         super().__init__()
@@ -97,7 +100,7 @@ class FairShareNet(nn.Module):
                 # stored vectors have length 1; scale them so each number is about as big as the other inputs
                 features = torch.cat([features, semantic * math.sqrt(semantic.shape[1])], dim=1)
             h = self.input[node_type](features)
-            if node_type in WEEK_TYPES and h.shape[0]:
+            if self.config.use_week and node_type in WEEK_TYPES and h.shape[0]:
                 h = h + self.week(data[node_type].week.clamp(0, self.config.max_week))
             x_dict[node_type] = h
         return x_dict
@@ -135,21 +138,84 @@ class FairShareNet(nn.Module):
                 x_dict = {
                     t: self.dropout(F.relu(out[t])) if out.get(t) is not None else x_dict[t] for t in NODE_TYPES
                 }
-        embedding = x_dict["developer"]
-        if embedding.shape[0] == 0:
-            empty = embedding.new_zeros((0,))
-            return {"share": empty, "raw": empty, "embedding": embedding,
-                    "facets": embedding.new_zeros((0, len(FACETS))), "facet_share": embedding.new_zeros((0, len(FACETS)))}
-        facets = torch.cat([F.softplus(head(embedding)) for head in self.facet_heads], dim=1)
-        raw = (facets * F.softplus(self.facet_weight)).sum(dim=1)
-        padded = raw + EPS
-        return {
-            "share": padded / padded.sum(),
-            "raw": raw,
-            "facets": facets,
-            "facet_share": facets / (facets.sum(dim=0, keepdim=True) + EPS),
-            "embedding": embedding,
-        }
+        return facet_outputs(x_dict["developer"], self.facet_heads, self.facet_weight)
+
+
+def facet_outputs(embedding: torch.Tensor, facet_heads, facet_weight: torch.Tensor) -> dict:
+    """Steps 3 and 4 of the model (shared by every variant): facet scores, weighted sum, shares."""
+    if embedding.shape[0] == 0:
+        empty = embedding.new_zeros((0,))
+        return {"share": empty, "raw": empty, "embedding": embedding,
+                "facets": embedding.new_zeros((0, len(FACETS))), "facet_share": embedding.new_zeros((0, len(FACETS)))}
+    facets = torch.cat([F.softplus(head(embedding)) for head in facet_heads], dim=1)
+    raw = (facets * F.softplus(facet_weight)).sum(dim=1)
+    padded = raw + EPS
+    return {
+        "share": padded / padded.sum(),
+        "raw": raw,
+        "facets": facets,
+        "facet_share": facets / (facets.sum(dim=0, keepdim=True) + EPS),
+        "embedding": embedding,
+    }
+
+
+class GraphSAGEBaseline(nn.Module):
+    """
+    Baseline B8: GraphSAGE on the same graph with node types ignored.
+
+    Every node, whatever its type, is zero-padded to one width and passed through one shared linear
+    layer; all edges (both ways) are merged into a single untyped edge set; GraphSAGE layers (mean
+    aggregation) follow. No week embedding (it would depend on the node type). The facet heads and
+    the normalisation are exactly those of FairShareNet, so outputs and training are identical.
+    """
+
+    MODEL_TYPE = "sage"
+
+    def __init__(self, config: NetConfig | None = None):
+        super().__init__()
+        self.config = config or NetConfig()
+        c = self.config
+        sizes = {t: len(NODE_FEATURES[t]) for t in NODE_TYPES}
+        sizes["commit"] += c.semantic_dim
+        self.width = max(sizes.values())
+        self.input = nn.Linear(self.width, c.hidden)
+        self.convs = nn.ModuleList([SAGEConv(c.hidden, c.hidden) for _ in range(c.layers)])
+        self.dropout = nn.Dropout(c.dropout)
+        self.facet_heads = nn.ModuleList([
+            nn.Sequential(nn.Linear(c.hidden, c.facet_hidden), nn.ReLU(), nn.Linear(c.facet_hidden, 1))
+            for _ in FACETS
+        ])
+        self.facet_weight = nn.Parameter(torch.full((len(FACETS),), math.log(math.e - 1)))
+
+    def forward(self, data) -> dict:
+        """Same input and output as FairShareNet.forward."""
+        pieces, offsets, total = [], {}, 0
+        for node_type in NODE_TYPES:
+            features = data[node_type].x
+            if node_type == "commit" and self.config.semantic_dim:
+                semantic = data["commit"].semantic
+                if semantic.shape[1] != self.config.semantic_dim:
+                    raise ValueError(f"commits carry {semantic.shape[1]}-number vectors, "
+                                     f"the model expects {self.config.semantic_dim}")
+                features = torch.cat([features, semantic * math.sqrt(semantic.shape[1])], dim=1)
+            pieces.append(F.pad(features, (0, self.width - features.shape[1])))
+            offsets[node_type] = total
+            total += features.shape[0]
+        x = self.input(torch.cat(pieces, dim=0))
+
+        directed = []
+        for edge_type in EDGE_TYPES:
+            index = data[edge_type].edge_index
+            if index.shape[1]:
+                source, _, target = edge_type
+                directed.append(torch.stack([index[0] + offsets[source], index[1] + offsets[target]]))
+        if directed:
+            forward = torch.cat(directed, dim=1)
+            edges = torch.cat([forward, forward.flip(0)], dim=1)
+            for conv in self.convs:
+                x = self.dropout(F.relu(conv(x, edges)))
+        start, count = offsets["developer"], data["developer"].x.shape[0]
+        return facet_outputs(x[start:start + count], self.facet_heads, self.facet_weight)
 
 
 # ------------------------------------------------------------------------------- using a model
@@ -181,14 +247,16 @@ def save_model(model: FairShareNet, directory, extra: dict | None = None) -> Pat
         raise FileExistsError(f"{directory} already holds a model; use a new model_version folder")
     directory.mkdir(parents=True, exist_ok=True)
     torch.save(model.state_dict(), directory / "model.pt")
-    (directory / "config.json").write_text(json.dumps({"net": asdict(model.config), **(extra or {})}, indent=1))
+    model_type = getattr(model, "MODEL_TYPE", "hgt")
+    (directory / "config.json").write_text(json.dumps({"net": asdict(model.config), "model_type": model_type, **(extra or {})}, indent=1))
     return directory
 
 
-def load_model(directory) -> FairShareNet:
-    """A model saved by save_model, in evaluation mode."""
+def load_model(directory):
+    """A FairShareNet or GraphSAGEBaseline saved by save_model, in evaluation mode."""
     directory = Path(directory)
-    config = NetConfig(**json.loads((directory / "config.json").read_text())["net"])
-    model = FairShareNet(config)
+    saved = json.loads((directory / "config.json").read_text())
+    config = NetConfig(**saved["net"])
+    model = GraphSAGEBaseline(config) if saved.get("model_type") == "sage" else FairShareNet(config)
     model.load_state_dict(torch.load(directory / "model.pt", map_location="cpu", weights_only=True))
     return model.eval()

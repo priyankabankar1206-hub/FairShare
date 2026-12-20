@@ -142,3 +142,36 @@ def test_info_nce_prefers_matching_pairs():
     from fairshare_ml.encoder.contrastive import info_nce
     a = torch.eye(4)
     assert info_nce(a, a).item() < info_nce(a, a.flip(0)).item()
+
+
+def test_weekly_replay_does_not_use_reviews_from_the_future(tmp_path):
+    from fairshare_ml.benchmark.reposim import members_for, simulate, write_repo
+    from fairshare_ml.benchmark.reviews import reviews_for
+    from fairshare_ml.early_warning.snapshots import _reviews_until, replay_weekly
+    sim = simulate(["steady", "reviewer", "heavy_lifter"], 3, weeks=3)
+    repo = write_repo(sim, tmp_path / "r")
+    reviews = reviews_for(sim)
+    request = {"team_id": "t", "repo_path": str(repo), "members": members_for(sim), "reviews": reviews}
+    snapshots = replay_weekly(request)
+    assert [s["model_version"] for s in snapshots] == ["lite-0.2"] * len(snapshots)
+    credit = [sum(m["facets"]["review"] > 0 for m in s["members"]) for s in snapshots]
+    assert credit[0] <= credit[-1]
+    first = _reviews_until(request, __import__("datetime").datetime.fromisoformat(reviews[0]["submitted_at"]) - __import__("datetime").timedelta(seconds=1))
+    assert len(first["reviews"]) == 0 and _reviews_until({"repo_path": "x"}, None) == {}
+    assert len(_reviews_until(request, __import__("datetime").datetime.fromisoformat(reviews[-1]["submitted_at"]))["reviews"]) == len(reviews)
+
+
+def test_forecaster_kinds_and_the_persistence_baseline():
+    from fairshare_ml.early_warning.forecaster import make_model, out_of_fold_probabilities, persistence_scores, feature_importance
+    teams = [[snap(1, [0.5, 0.5], 7), snap(2, [0.5, 0.5], 14), snap(3, [0.5, 0.5], 21)] if i % 2 else
+             [snap(1, [0.8, 0.2], 7), snap(2, [0.9, 0.1], 14), snap(3, [0.95, 0.05], 21)] for i in range(8)]
+    X, y, g, w = build_dataset(teams)
+    assert persistence_scores(X).tolist() == X[:, FEATURE_NAMES.index("gini_now")].tolist()
+    for kind in ("logistic", "gb"):
+        proba = out_of_fold_probabilities(X, y, g, folds=4, kind=kind)
+        assert proba.shape == y.shape and ((proba >= 0) & (proba <= 1)).all()
+        assert ((proba > 0.5) == y).mean() == 1.0                      # perfectly separable
+        importance = feature_importance(make_model(kind=kind).fit(X, y))
+        assert set(importance) == set(FEATURE_NAMES) and sum(importance.values()) == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="unknown model kind"):
+        make_model(kind="svm")

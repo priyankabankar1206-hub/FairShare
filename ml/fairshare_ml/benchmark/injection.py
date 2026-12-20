@@ -10,7 +10,7 @@ complexity, one test, one review).
 import copy
 import random
 
-from fairshare_ml.benchmark.reposim import Commit, Func, Simulation, file_path, render_function
+from fairshare_ml.benchmark.reposim import Commit, Func, Simulation, file_path, render_function, simulate
 from fairshare_ml.benchmark.sim_config import N_MODULES, SECONDS_PER_WEEK, START_EPOCH
 
 SPACING = 600  # seconds between the injected commits
@@ -81,3 +81,16 @@ def inject_real_work(
     })
     return out
 
+
+
+def remove_real_work(profile_names: list, seed: int, person: int, weeks: int | None = None, fraction: float = 1.0) -> Simulation:
+    """
+    The mirror of inject_real_work: the same team and events, but `person` makes only
+    (1 - fraction) of their substantive commits (code, tests, docs). The result is the 'G-' graph's source.
+
+    Compare it with simulate(profile_names, seed, weeks, independent=True): the base must be made
+    with independent=True too, otherwise the two simulations share no events. ground_truth() of the
+    result gives the person a smaller share.
+    """
+    kwargs = {} if weeks is None else {"weeks": weeks}
+    return simulate(profile_names, seed, independent=True, omit_person=person, omit_fraction=fraction, **kwargs)

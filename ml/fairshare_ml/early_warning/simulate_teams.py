@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 from fairshare_ml.benchmark.reposim import members_for, simulate, write_repo
+from fairshare_ml.benchmark.reviews import reviews_for
 from fairshare_ml.benchmark.sim_config import PROFILES
 from fairshare_ml.early_warning.snapshots import replay_weekly
 
@@ -22,7 +23,7 @@ def make_team_snapshots(profile_names: list[str], seed: int, weeks: int = 12) ->
     sim = simulate(profile_names, seed, weeks=weeks)
     with tempfile.TemporaryDirectory() as tmp:
         repo = write_repo(sim, Path(tmp) / "repo")
-        request = {"team_id": f"sim_{seed}", "repo_path": str(repo), "members": members_for(sim)}
+        request = {"team_id": f"sim_{seed}", "repo_path": str(repo), "members": members_for(sim), "reviews": reviews_for(sim)}
         return replay_weekly(request)
 
 

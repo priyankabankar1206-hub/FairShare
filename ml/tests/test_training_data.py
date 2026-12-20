@@ -50,6 +50,21 @@ class TestCorpus:
             assert meta["truth_plus"][meta["person_plus"]] > meta["truth_base"][meta["person_plus"]]
             assert all(0 <= p < len(meta["profiles"]) for p in meta["transforms"].values())
 
+    def test_the_removal_counterfactual(self, corpus):
+        found = 0
+        for folder in sorted(corpus.glob("ex_*")):
+            example = load_example(folder)
+            meta = example["meta"]
+            if meta["person_minus"] is None:
+                assert example["minus"] is None
+                continue
+            found += 1
+            who = meta["person_minus"]
+            assert meta["truth_base"][who] - meta["truth_minus"][who] >= meta["margin"]
+            assert example["minus"].num_nodes("commit") < example["base"].num_nodes("commit")
+            assert example["minus"].node_ids["developer"] == example["base"].node_ids["developer"]
+        assert found >= 1
+
     def test_load_example(self, corpus):
         example = load_example(sorted(corpus.glob("ex_*"))[0])
         assert isinstance(example["base"], RepoGraph) and isinstance(example["plus"], RepoGraph)
@@ -101,7 +116,7 @@ class TestTraining:
         assert [r["epoch"] for r in result["history"]] == [1, 2] and len(lines) == 2
         assert (result["n_train"], result["n_val"]) == (2, 1)
         record = result["history"][-1]
-        assert {"invariance", "sensitivity", "truth", "peer", "val_gsi", "val_gws"} <= set(record)
+        assert {"invariance", "sensitivity", "truth", "peer", "removal", "val_gsi", "val_gws", "val_gws_removal"} <= set(record)
         assert all(np.isfinite(v) for v in record.values())
         config = json.loads((out / "config.json").read_text())
         assert config["model_version"] == "net-test" and len(config["val_examples"]) == 1
@@ -136,9 +151,51 @@ class TestTraining:
         examples = [Example(f) for f in corpus_folders(corpus)]
         model = FairShareNet().eval()
         result = evaluate(model, examples)
-        assert set(result) == {"gsi", "gsi_by_transform", "gws"} and result["gsi"] >= 0
+        assert set(result) == {"gsi", "gsi_by_transform", "gws", "gws_removal"} and result["gsi"] >= 0
         assert set(result["gsi_by_transform"]) <= {"T1", "T3", "T7", "T8"}
-        assert evaluate(model, []) == {"gsi": 0.0, "gsi_by_transform": {}, "gws": 0.0}
-        b9 = TrainConfig(weights=LossWeights(0, 0, 0, 1))                     # baseline B9: truth only
+        assert evaluate(model, []) == {"gsi": 0.0, "gsi_by_transform": {}, "gws": 0.0, "gws_removal": 0.0}
+        b9 = TrainConfig(weights=LossWeights(0, 0, 0, 1, 0))                     # baseline B9: truth only
         loss, parts = _loss_for(FairShareNet().train(), examples[0], b9)
         assert float(loss.detach()) == pytest.approx(parts["truth"], abs=1e-6)
+
+
+class TestVariantsAndLog:
+    def test_ablation_study_writes_models_table_and_log_and_can_resume(self, corpus, tmp_path):
+        pytest.importorskip("torch")
+        pytest.importorskip("torch_geometric")
+        from fairshare_ml.scoring.ablations import run_ablations
+        from fairshare_ml.scoring.experiments import read_log
+        from fairshare_ml.scoring.net import GraphSAGEBaseline, load_model
+        from fairshare_ml.scoring.training import TrainConfig
+
+        log = tmp_path / "log.jsonl"
+        base = TrainConfig(epochs=1, batch_size=2)
+        table = run_ablations(corpus, tmp_path / "abl", names=["full", "sage", "no_reach"], seeds=(0, 1), base=base,
+                              experiment_log=log, log=lambda s: None)
+        assert list(table.index) == ["full", "sage", "no_reach"] and (table["runs"] == 2).all()
+        assert {"val_gsi_mean", "val_gws_mean", "val_gws_removal_mean", "truth_mean"} <= set(table.columns)
+        assert (tmp_path / "abl" / "ablations.csv").exists() and (tmp_path / "abl" / "sage" / "seed1" / "model.pt").exists()
+        assert isinstance(load_model(tmp_path / "abl" / "sage" / "seed0"), GraphSAGEBaseline)
+
+        records = read_log(log)
+        assert [r["name"] for r in records] == ["full", "full", "sage", "sage", "no_reach", "no_reach"]
+        assert [r["seed"] for r in records] == [0, 1] * 3 and records[2]["config"]["model"] == "sage"
+        assert records[4]["config"]["mask"]["drop_edges"] == [["code_unit", "depends_on", "code_unit"]]
+        assert records[0]["corpus"]["n_examples"] == 3 and "val_gws_removal" in records[0]["metrics"]
+
+        again = run_ablations(corpus, tmp_path / "abl", names=["full", "sage", "no_reach"], seeds=(0, 1), base=base,
+                              experiment_log=log, log=lambda s: None)
+        assert len(read_log(log)) == 6                       # nothing trained twice
+        assert again.round(8).equals(table.round(8))
+
+    def test_masked_training_uses_the_mask(self, corpus):
+        pytest.importorskip("torch")
+        pytest.importorskip("torch_geometric")
+        from fairshare_ml.scoring.ablations import ABLATIONS
+        from fairshare_ml.scoring.training import Example, corpus_folders
+        folder = corpus_folders(corpus)[0]
+        plain, masked = Example(folder), Example(folder, ABLATIONS["no_survival"].mask)
+        names = plain.base["commit"].x_names
+        column = names.index("survival")
+        assert plain.base["commit"].x[:, column].max() > 0 and (masked.base["commit"].x[:, column] == 0).all()
+        assert all((g["commit"].x[:, column] == 0).all() for g, _ in masked.gamed.values()) and (masked.plus["commit"].x[:, column] == 0).all()

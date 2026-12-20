@@ -140,3 +140,15 @@ def test_extended_features_end_to_end(tmp_path):
 def test_empty_repository_gives_empty_table(tmp_path):
     repo = init_repo(tmp_path / "r")
     assert extract_extended_features(str(repo)).empty
+
+
+def test_a_submodule_in_the_history_does_not_crash(tmp_path):
+    """Real repositories have git submodules: their content cannot be read and must count as empty."""
+    repo = init_repo(tmp_path / "r")
+    commit(repo, {"src/core.py": PY}, "add core")
+    git(["update-index", "--add", "--cacheinfo", "160000,0269f3d188eaff07c44a800f35f7351f9e0aefb0,docs/_themes"], cwd=str(repo))
+    git(["commit", "-q", "-m", "add submodule", "--author", "Alice <alice@uni.edu>"], cwd=str(repo))
+    rows = read_code_features(str(repo))
+    sub = rows[rows["path"] == "docs/_themes"].iloc[0]
+    assert sub["syntax_added"] == 0 and sub["new_functions"] == 0
+    assert len(extract_extended_features(str(repo))) == 2

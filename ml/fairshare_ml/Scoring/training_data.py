@@ -6,8 +6,11 @@ One example is a folder with
   <T1..T8>.npz graph of G after one gaming transform t(G) (a transform that cannot be applied, or
                needs a missing tool such as black, is left out and not listed in meta.json)
   plus.npz     graph of G+ : G after real work was injected for one person
-  meta.json    profiles, seed, who played each transform, who got the injected work, and the
-               RepoSim ground-truth shares of G and G+
+  minus.npz    graph of G- : the team with one person's substantive commits removed (the mirror
+               of G+; absent when nobody has enough work for the margin to be fair)
+  meta.json    profiles, seed, who played each transform, who got the injected work, who lost work,
+               and the RepoSim ground-truth shares of G, G+ and G-. G is simulated with
+               independent=True so that G- is the same team with the same events
 
 Building an example needs git and takes a minute or more, so build_corpus() writes them to disk once
 (resumable) and training only reads them. No torch is needed here.
@@ -19,16 +22,18 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from fairshare_ml.benchmark.gaming import TRANSFORMS, TransformNotApplicable, apply_transform, load_history
-from fairshare_ml.benchmark.injection import inject_real_work
+from fairshare_ml.benchmark.injection import inject_real_work, remove_real_work
 from fairshare_ml.benchmark.reposim import ground_truth, members_for, simulate, write_repo
 from fairshare_ml.benchmark.reviews import pull_requests_for, reviews_for
 from fairshare_ml.benchmark.sim_config import PROFILES
 from fairshare_ml.encoder.embeddings import embed_repository, make_encoder
+from fairshare_ml.fsutil import remove_tree
 from fairshare_ml.graph.graph_builder import RepoGraph, build_graph
 
 COMMON = ["steady", "steady", "heavy_lifter", "reviewer", "tester", "late_starter"]
 RISKY = ["free_rider", "gamer"]
 INJECTION_COMPLEXITIES = (6, 10, 16, 24, 36, 50)
+MIN_COMMITS_AFTER_REMOVAL = 5  # a team left with (almost) no history teaches nothing
 
 
 def random_profiles(rng: random.Random) -> list[str]:
@@ -86,7 +91,7 @@ def build_example(out_dir, profiles: list[str], seed: int, transforms=tuple(TRAN
     out = Path(out_dir)
     out.mkdir(parents=True)
     rng = random.Random(f"example:{seed}")
-    sim = simulate(profiles, seed, weeks=weeks)
+    sim = simulate(profiles, seed, weeks=weeks, independent=True)
     meta = {"profiles": profiles, "seed": seed, "weeks": weeks, "margin": margin, "transforms": {},
             "skipped": {}, "truth_base": truth_shares(sim), "encoder": encoder}
     model = make_encoder(encoder) if encoder else None
@@ -115,18 +120,31 @@ def build_example(out_dir, profiles: list[str], seed: int, transforms=tuple(TRAN
         plus_repo = str(write_repo(plus, tmp / "plus"))
         _graph(_request(plus, plus_repo, f"plus_{seed}"), model, cache).save(out / "plus.npz")
         meta["person_plus"], meta["truth_plus"] = person, truth_shares(plus)
+
+        meta["person_minus"], meta["truth_minus"] = None, None
+        base_truth = meta["truth_base"]
+        candidates = [i for i, share in enumerate(base_truth) if share >= 1.5 * margin]
+        if candidates:
+            lost = rng.choice(candidates)
+            minus = remove_real_work(profiles, seed, lost, weeks=weeks, fraction=1.0)
+            minus_truth = truth_shares(minus)
+            if base_truth[lost] - minus_truth[lost] >= margin and len(minus.commits) >= MIN_COMMITS_AFTER_REMOVAL:
+                minus_repo = str(write_repo(minus, tmp / "minus"))
+                _graph(_request(minus, minus_repo, f"minus_{seed}"), model, cache).save(out / "minus.npz")
+                meta["person_minus"], meta["truth_minus"] = lost, minus_truth
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     return meta
 
 
 def load_example(path) -> dict:
-    """{'base': RepoGraph, 'gamed': {name: (RepoGraph, person)}, 'plus': RepoGraph, 'meta': dict}"""
+    """{'base', 'gamed': {name: (RepoGraph, person)}, 'plus', 'minus' (RepoGraph or None), 'meta'}"""
     path = Path(path)
     meta = json.loads((path / "meta.json").read_text())
     return {
         "base": RepoGraph.load_npz(path / "base.npz"),
         "gamed": {n: (RepoGraph.load_npz(path / f"{n}.npz"), p) for n, p in meta["transforms"].items()},
         "plus": RepoGraph.load_npz(path / "plus.npz"),
+        "minus": RepoGraph.load_npz(path / "minus.npz") if (path / "minus.npz").exists() else None,
         "meta": meta,
     }
 
@@ -157,8 +175,7 @@ def build_corpus(out_dir, n: int, seed: int = 0, transforms=tuple(TRANSFORMS), m
         if (folder / "meta.json").exists():
             continue
         if folder.exists():  # an interrupted example: start it again
-            import shutil
-            shutil.rmtree(folder)
+            remove_tree(folder)
         tasks.append((str(folder), profiles, example_seed, transforms, margin, weeks, encoder))
     if workers > 1 and len(tasks) > 1:
         with ProcessPoolExecutor(workers) as pool:

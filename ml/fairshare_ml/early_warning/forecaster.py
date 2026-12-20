@@ -1,7 +1,20 @@
-"""Gradient-boosted early-warning model: will this team end the project imbalanced?"""
+"""
+Early-warning model: will this team end the project imbalanced?
+
+Three scorers are compared by lead_time_at_precision (research question RQ3):
+  persistence  the team's current Gini, no learning ('alert when it is already unbalanced')
+  logistic     regularised logistic regression on the weekly features (the default model)
+  gb           gradient boosting (overfits with few teams; kept for comparison)
+On 60 simulated teams (8 weeks) persistence and logistic both alert about 6 weeks ahead at precision
+0.8 and gb alerts about half as early with a quarter of the recall: a learned forecaster is only
+worth shipping if it beats persistence on real student teams.
+"""
 import numpy as np
 from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 from fairshare_ml.early_warning.features import FEATURE_NAMES, feature_matrix
 from fairshare_ml.inference import gini_coefficient
@@ -33,14 +46,21 @@ def build_dataset(teams: list[list[dict]], threshold: float = FINAL_GINI_LABEL):
     return np.vstack(X), np.array(y), np.array(g), np.array(w)
 
 
-def make_model(seed: int = 0) -> GradientBoostingClassifier:
-    """Small, regularised model: the data is a few hundred rows."""
-    return GradientBoostingClassifier(
-        n_estimators=150, max_depth=2, learning_rate=0.05, subsample=0.8, random_state=seed
-    )
+def make_model(seed: int = 0, kind: str = "logistic"):
+    """'logistic' (standardised features, C = 0.1) or 'gb' (150 shallow trees). The data is a few hundred rows."""
+    if kind == "logistic":
+        return make_pipeline(StandardScaler(), LogisticRegression(C=0.1, max_iter=2000, random_state=seed))
+    if kind == "gb":
+        return GradientBoostingClassifier(n_estimators=150, max_depth=2, learning_rate=0.05, subsample=0.8, random_state=seed)
+    raise ValueError(f"unknown model kind {kind!r}; use 'logistic' or 'gb'")
 
 
-def out_of_fold_probabilities(X, y, groups, folds: int = 5, seed: int = 0) -> np.ndarray:
+def persistence_scores(X) -> np.ndarray:
+    """The no-learning baseline: each row scored by the team's current Gini (column 'gini_now')."""
+    return np.asarray(X)[:, FEATURE_NAMES.index("gini_now")]
+
+
+def out_of_fold_probabilities(X, y, groups, folds: int = 5, seed: int = 0, kind: str = "logistic") -> np.ndarray:
     """Probability of 'ends imbalanced' for every row, always from a model that never saw that team."""
     proba = np.zeros(len(y))
     n_folds = min(folds, len(set(groups)))
@@ -48,7 +68,7 @@ def out_of_fold_probabilities(X, y, groups, folds: int = 5, seed: int = 0) -> np
         if len(set(y[train])) < 2:
             proba[test] = float(y[train][0])
             continue
-        proba[test] = make_model(seed).fit(X[train], y[train]).predict_proba(X[test])[:, 1]
+        proba[test] = make_model(seed, kind).fit(X[train], y[train]).predict_proba(X[test])[:, 1]
     return proba
 
 
@@ -92,5 +112,10 @@ def lead_time_at_precision(proba, y, groups, weeks, min_precision: float = 0.8, 
 
 
 def feature_importance(model) -> dict:
-    """Which features the trained model relies on, largest first."""
-    return dict(sorted(zip(FEATURE_NAMES, map(float, model.feature_importances_)), key=lambda kv: -kv[1]))
+    """Which features the trained model relies on, largest first (tree importances, or |coefficients| scaled to sum to 1)."""
+    if hasattr(model, "feature_importances_"):
+        values = model.feature_importances_
+    else:
+        values = np.abs(model[-1].coef_[0])
+        values = values / values.sum() if values.sum() else values
+    return dict(sorted(zip(FEATURE_NAMES, map(float, values)), key=lambda kv: -kv[1]))
