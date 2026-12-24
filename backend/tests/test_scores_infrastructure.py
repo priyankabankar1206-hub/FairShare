@@ -256,7 +256,7 @@ def test_scores_endpoint_503_when_model_unregistered(client, student_headers):
 # Test 6: On-demand analysis with temporary clone and guaranteed cleanup
 # ---------------------------------------------------------------------------
 
-def test_scores_endpoint_on_demand_analysis_with_cleanup(client, student_headers, monkeypatch):
+def test_scores_endpoint_on_demand_analysis_with_cleanup(client, student_headers, monkeypatch, tmp_path):
     """Verify that on-demand analysis clones temporarily, executes model, caches result, and cleans up."""
     identity_svc = get_identity_service()
     identity_svc.register_team_member(TEAM_ID, "mem_alice", "alice_dev", "alice@test.edu")
@@ -277,8 +277,11 @@ def test_scores_endpoint_on_demand_analysis_with_cleanup(client, student_headers
     cleanup_called = []
     github_svc = get_github_service()
 
+    fake_clone_dir = str(tmp_path / "clone_dir")
+    Path(fake_clone_dir).mkdir(parents=True, exist_ok=True)
+
     def mock_clone(repo_url, auth_token=None):
-        return "C:/fake/temp/clone_dir"
+        return fake_clone_dir
 
     def mock_cleanup(path):
         cleanup_called.append(path)
@@ -315,7 +318,7 @@ def test_scores_endpoint_on_demand_analysis_with_cleanup(client, student_headers
     assert data["members"][0]["share"] == 1.0
 
     # Verify cleanup was called
-    assert cleanup_called == ["C:/fake/temp/clone_dir"]
+    assert cleanup_called == [fake_clone_dir]
 
     # Verify result was cached
     cached = load_cached_analysis(TEAM_ID)
@@ -327,7 +330,7 @@ def test_scores_endpoint_on_demand_analysis_with_cleanup(client, student_headers
 # Test 7: Cleanup guaranteed even on model failure
 # ---------------------------------------------------------------------------
 
-def test_scores_endpoint_cleanup_on_model_failure(client, student_headers, monkeypatch):
+def test_scores_endpoint_cleanup_on_model_failure(client, student_headers, monkeypatch, tmp_path):
     """Verify that temporary clone is cleaned up even if the ML model raises an exception."""
     identity_svc = get_identity_service()
     identity_svc.register_team_member(TEAM_ID, "mem_alice", "alice_dev", "alice@test.edu")
@@ -347,8 +350,11 @@ def test_scores_endpoint_cleanup_on_model_failure(client, student_headers, monke
     cleanup_called = []
     github_svc = get_github_service()
 
+    fake_fail_dir = str(tmp_path / "clone_to_fail")
+    Path(fake_fail_dir).mkdir(parents=True, exist_ok=True)
+
     def mock_clone(repo_url, auth_token=None):
-        return "C:/fake/temp/clone_to_fail"
+        return fake_fail_dir
 
     def mock_cleanup(path):
         cleanup_called.append(path)
@@ -367,7 +373,7 @@ def test_scores_endpoint_cleanup_on_model_failure(client, student_headers, monke
     assert "error executing ai/ml model" in response.json()["detail"].lower()
 
     # Guaranteed cleanup
-    assert cleanup_called == ["C:/fake/temp/clone_to_fail"]
+    assert cleanup_called == [fake_fail_dir]
 
 
 # ---------------------------------------------------------------------------

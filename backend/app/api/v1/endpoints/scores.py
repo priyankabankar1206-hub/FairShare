@@ -1,10 +1,14 @@
 """Scoring, evidence, and imbalance alert endpoints (Section 6.3 & 6.4)."""
 
+import logging
 from typing import Optional, List
 from datetime import datetime, timezone
 from fastapi import APIRouter, Query, HTTPException, Depends, status
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
-from app.api.deps import verify_team_access, require_team_consent
+from app.api.deps import require_team_consent
+from app.db.session import get_db
 from app.schemas.auth import CurrentUser
 from app.schemas.aiml_contract import (
     AIMLAnalysisRequest,
@@ -24,12 +28,22 @@ from app.services.aiml.interface import (
     AIMLValidationError,
     AIMLServiceError,
     AIMLConnectionError,
+    AIMLTimeoutError,
 )
 from app.services.identity_service import get_identity_service
 from app.services.github.ingestion import get_ingestion_orchestrator
 from app.services.github.client import get_github_service
 from app.services.github.exceptions import GitHubCloningError
+from app.services.score_service import (
+    ScoreMemberNotFoundError,
+    ScoreMemberResolutionError,
+    ScoreNotFoundError,
+    ScoreService,
+    ScoreTeamNotFoundError,
+    get_score_service,
+)
 
+logger = logging.getLogger("fairshare.scores")
 router = APIRouter()
 
 
@@ -43,18 +57,21 @@ async def get_team_scores(
     team_id: str,
     week: Optional[int] = Query(default=None, description="Optional week number"),
     current_user: CurrentUser = Depends(require_team_consent),
+    db: Optional[Session] = Depends(get_db),
+    score_service: ScoreService = Depends(get_score_service),
 ) -> AIMLAnalysisResponse:
     """Retrieve contribution scores following the Section 6.4 contract.
 
-    Part A Implementation:
-      1. Validates safe team_id (guards against path traversal).
-      2. Checks persistent cache (data/{team_id}/analysis/latest_scores.json).
-      3. Gathers real registered members & mapped non-bot emails (never invents members).
-      4. If 0 members or no repository attached: returns legitimate insufficient_data response.
-      5. If members & repo exist, executes analysis on temporary Git clone with guaranteed
-         cleanup in finally, caching successful results.
-      6. Maps errors distinctly (502 for clone/contract errors, 503 if model not registered, 500 for runtime failure).
+    Checks PostgreSQL for persisted results (or cache for synthetic teams),
+    otherwise validates prerequisites, invokes AI/ML analysis, and persists
+    results to PostgreSQL when the team exists in the database.
     """
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while retrieving team scores.",
+        )
+
     try:
         safe_team_id = validate_safe_team_id(team_id)
     except ValueError as val_err:
@@ -63,10 +80,27 @@ async def get_team_scores(
             detail=str(val_err),
         ) from val_err
 
-    # 1. Return cached analysis if available and valid
-    cached_analysis = load_cached_analysis(safe_team_id)
-    if cached_analysis is not None:
-        return cached_analysis
+    try:
+        team_in_db = score_service.team_exists(safe_team_id, db=db)
+        if team_in_db:
+            persisted_analysis = score_service.get_team_scores(
+                safe_team_id,
+                db=db,
+                week=week,
+            )
+            if persisted_analysis is not None:
+                return persisted_analysis
+    except SQLAlchemyError as db_err:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while retrieving team scores.",
+        ) from db_err
+
+    # 1. Return cached analysis only for synthetic (non-DB) teams so PostgreSQL stays the source of truth
+    if not team_in_db:
+        cached_analysis = load_cached_analysis(safe_team_id, week=week)
+        if cached_analysis is not None:
+            return cached_analysis
 
     # 2. Gather actual registered team members (never fabricate or invent members)
     identity_service = get_identity_service()
@@ -142,7 +176,37 @@ async def get_team_scores(
             week_number=week,
         )
         result = await aiml_service.analyze_repository(analysis_request)
-        save_cached_analysis(safe_team_id, result)
+        if team_in_db:
+            try:
+                score_service.save_analysis_results(result, db=db, week=week)
+            except ScoreMemberResolutionError as res_err:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(res_err),
+                ) from res_err
+            except ScoreTeamNotFoundError as not_found_err:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=str(not_found_err),
+                ) from not_found_err
+            except SQLAlchemyError as db_err:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Database unavailable while saving team scores.",
+                ) from db_err
+        try:
+            if week is None:
+                save_cached_analysis(safe_team_id, result)
+            save_cached_analysis(
+                safe_team_id,
+                result,
+                week=week,
+                model_version=result.model_version,
+            )
+        except OSError as cache_err:
+            logger.warning(
+                f"[Scores] Failed to write analysis cache for team '{safe_team_id}': {cache_err}"
+            )
         return result
     except GitHubCloningError as clone_err:
         raise HTTPException(
@@ -159,6 +223,11 @@ async def get_team_scores(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"AI/ML service unreachable: {conn_err}",
         ) from conn_err
+    except AIMLTimeoutError as timeout_err:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"AI/ML model execution timed out: {timeout_err}",
+        ) from timeout_err
     except AIMLServiceError as srv_err:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -178,14 +247,42 @@ async def get_team_scores(
 async def get_member_evidence(
     team_id: str,
     member_id: str,
-    current_user: CurrentUser = Depends(verify_team_access),
+    week: Optional[int] = Query(default=None, description="Optional week number"),
+    current_user: CurrentUser = Depends(require_team_consent),
+    db: Optional[Session] = Depends(get_db),
+    score_service: ScoreService = Depends(get_score_service),
 ) -> List[EvidenceItem]:
-    return [
-        EvidenceItem(
-            commit="3f2a9c1",
-            reason="Added 3 functions, complexity +9, 85% of lines survive, 4 files depend on it",
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while retrieving member evidence.",
         )
-    ]
+
+    try:
+        safe_team_id = validate_safe_team_id(team_id)
+    except ValueError as val_err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(val_err),
+        ) from val_err
+
+    try:
+        return score_service.get_member_evidence(
+            team_id=safe_team_id,
+            member_id=member_id,
+            db=db,
+            week=week,
+        )
+    except (ScoreTeamNotFoundError, ScoreMemberNotFoundError, ScoreNotFoundError) as not_found_err:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(not_found_err),
+        ) from not_found_err
+    except SQLAlchemyError as db_err:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while retrieving member evidence.",
+        ) from db_err
 
 
 @router.get(
@@ -196,9 +293,38 @@ async def get_member_evidence(
 )
 async def get_team_alerts(
     team_id: str,
-    current_user: CurrentUser = Depends(verify_team_access),
+    week: Optional[int] = Query(default=None, description="Optional week number"),
+    current_user: CurrentUser = Depends(require_team_consent),
+    db: Optional[Session] = Depends(get_db),
+    score_service: ScoreService = Depends(get_score_service),
 ) -> ImbalanceAssessment:
-    return ImbalanceAssessment(
-        gini=0.34,
-        label="watch",
-    )
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while retrieving team alerts.",
+        )
+
+    try:
+        safe_team_id = validate_safe_team_id(team_id)
+    except ValueError as val_err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(val_err),
+        ) from val_err
+
+    try:
+        return score_service.get_team_alerts(
+            team_id=safe_team_id,
+            db=db,
+            week=week,
+        )
+    except (ScoreTeamNotFoundError, ScoreNotFoundError) as not_found_err:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(not_found_err),
+        ) from not_found_err
+    except SQLAlchemyError as db_err:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while retrieving team alerts.",
+        ) from db_err

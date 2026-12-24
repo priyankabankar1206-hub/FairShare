@@ -26,6 +26,9 @@ from app.schemas.github import (
     FileChange,
     MinedCommit,
     PullRequestRecord,
+    IssueRecord,
+    ReviewRecord,
+    ReviewCommentRecord,
 )
 from app.services.github.exceptions import (
     GitHubError,
@@ -67,13 +70,15 @@ class GitHubService:
         self.token = token
         self.base_url = "https://api.github.com"
 
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self, etag: Optional[str] = None) -> Dict[str, str]:
         headers = {
             "Accept": "application/vnd.github.v3+json",
             "User-Agent": "FairShare-Backend/0.1.0",
         }
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
+        if etag:
+            headers["If-None-Match"] = etag
         return headers
 
     def _check_rate_limit(self, response: httpx.Response) -> None:
@@ -120,22 +125,32 @@ class GitHubService:
         page: int = 1,
         per_page: int = 30,
         state: str = "all",
-    ) -> Tuple[List[PullRequestRecord], bool]:
+        etag: Optional[str] = None,
+        return_etag_info: bool = False,
+    ) -> Any:
         """Fetch a single page of Pull Requests.
 
         Returns:
-            Tuple of (records_list, has_next_page)
+            If return_etag_info=False: Tuple of (records_list, has_next_page)
+            If return_etag_info=True: Tuple of (records_list, has_next_page, new_etag, not_modified)
         """
         url = f"{self.base_url}/repos/{owner}/{repo}/pulls"
         params = {"state": state, "per_page": per_page, "page": page}
+        headers = self._get_headers(etag=etag)
         async with httpx.AsyncClient() as client:
-            resp = await client.get(url, headers=self._get_headers(), params=params)
+            resp = await client.get(url, headers=headers, params=params)
+            if resp.status_code == 304:
+                return ([], False, etag, True) if return_etag_info else ([], False)
+            if resp.status_code in {404, 410}:
+                return ([], False, None, False) if return_etag_info else ([], False)
+
             self._check_rate_limit(resp)
             resp.raise_for_status()
 
+            new_etag = resp.headers.get("ETag")
             raw_prs = resp.json()
             if not isinstance(raw_prs, list):
-                return [], False
+                return ([], False, new_etag, False) if return_etag_info else ([], False)
 
             records: List[PullRequestRecord] = []
             for pr in raw_prs:
@@ -163,7 +178,225 @@ class GitHubService:
 
             # Check pagination via Link header or record count
             link_header = resp.headers.get("Link", "")
-            has_next = 'rel="next"' in link_header or len(raw_prs) == per_page
+            if link_header:
+                has_next = 'rel="next"' in link_header
+            else:
+                has_next = len(raw_prs) == per_page and per_page > 0
+            if return_etag_info:
+                return records, has_next, new_etag, False
+            return records, has_next
+
+    async def fetch_issues_page(
+        self,
+        owner: str,
+        repo: str,
+        page: int = 1,
+        per_page: int = 30,
+        state: str = "all",
+        etag: Optional[str] = None,
+        return_etag_info: bool = False,
+    ) -> Any:
+        """Fetch a single page of repository issues (excluding pull requests).
+
+        In GitHub REST API, the /issues endpoint includes Pull Requests.
+        Items that contain the 'pull_request' key are excluded.
+
+        Returns:
+            If return_etag_info=False: (records_list, has_next_page)
+            If return_etag_info=True: (records_list, has_next_page, new_etag, not_modified)
+        """
+        url = f"{self.base_url}/repos/{owner}/{repo}/issues"
+        params = {"state": state, "per_page": per_page, "page": page}
+        headers = self._get_headers(etag=etag)
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(url, headers=headers, params=params)
+            if resp.status_code == 304:
+                return ([], False, etag, True) if return_etag_info else ([], False)
+            if resp.status_code in {404, 410}:
+                return ([], False, None, False) if return_etag_info else ([], False)
+
+            self._check_rate_limit(resp)
+            resp.raise_for_status()
+
+            new_etag = resp.headers.get("ETag")
+            raw_issues = resp.json()
+            if not isinstance(raw_issues, list):
+                return ([], False, new_etag, False) if return_etag_info else ([], False)
+
+            records: List[IssueRecord] = []
+            for item in raw_issues:
+                # Exclude pull requests returned in issues endpoint (Section 7.2 requirement)
+                if "pull_request" in item and item["pull_request"] is not None:
+                    continue
+
+                created_dt = datetime.fromisoformat(item["created_at"].replace("Z", "+00:00"))
+                closed_dt = (
+                    datetime.fromisoformat(item["closed_at"].replace("Z", "+00:00"))
+                    if item.get("closed_at")
+                    else None
+                )
+                user_info = item.get("user") or {}
+                author_login = user_info.get("login", "unknown")
+
+                labels_raw = item.get("labels", [])
+                label_names: List[str] = []
+                for lbl in labels_raw:
+                    if isinstance(lbl, dict):
+                        label_names.append(lbl.get("name", ""))
+                    elif isinstance(lbl, str):
+                        label_names.append(lbl)
+
+                records.append(
+                    IssueRecord(
+                        id=item["id"],
+                        number=item["number"],
+                        title=item.get("title", ""),
+                        author_login=author_login,
+                        state=item.get("state", "open"),
+                        labels=label_names,
+                        created_at=created_dt,
+                        closed_at=closed_dt,
+                    )
+                )
+
+            link_header = resp.headers.get("Link", "")
+            if link_header:
+                has_next = 'rel="next"' in link_header
+            else:
+                has_next = len(raw_issues) == per_page and per_page > 0
+            if return_etag_info:
+                return records, has_next, new_etag, False
+            return records, has_next
+
+    async def fetch_pull_request_reviews_page(
+        self,
+        owner: str,
+        repo: str,
+        pull_number: int,
+        page: int = 1,
+        per_page: int = 30,
+        etag: Optional[str] = None,
+        return_etag_info: bool = False,
+    ) -> Any:
+        """Fetch a single page of reviews for a pull request.
+
+        Returns:
+            If return_etag_info=False: (records_list, has_next_page)
+            If return_etag_info=True: (records_list, has_next_page, new_etag, not_modified)
+        """
+        url = f"{self.base_url}/repos/{owner}/{repo}/pulls/{pull_number}/reviews"
+        params = {"per_page": per_page, "page": page}
+        headers = self._get_headers(etag=etag)
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(url, headers=headers, params=params)
+            if resp.status_code == 304:
+                return ([], False, etag, True) if return_etag_info else ([], False)
+            if resp.status_code in {404, 410}:
+                return ([], False, None, False) if return_etag_info else ([], False)
+
+            self._check_rate_limit(resp)
+            resp.raise_for_status()
+
+            new_etag = resp.headers.get("ETag")
+            raw_reviews = resp.json()
+            if not isinstance(raw_reviews, list):
+                return ([], False, new_etag, False) if return_etag_info else ([], False)
+
+            records: List[ReviewRecord] = []
+            for rev in raw_reviews:
+                submitted_raw = rev.get("submitted_at") or rev.get("created_at")
+                if submitted_raw:
+                    sub_dt = datetime.fromisoformat(submitted_raw.replace("Z", "+00:00"))
+                else:
+                    sub_dt = datetime.now(timezone.utc)
+
+                user_info = rev.get("user") or {}
+                reviewer_login = user_info.get("login", "unknown")
+
+                records.append(
+                    ReviewRecord(
+                        id=rev["id"],
+                        pull_request_number=pull_number,
+                        reviewer_login=reviewer_login,
+                        state=rev.get("state", "COMMENTED"),
+                        submitted_at=sub_dt,
+                        body=rev.get("body"),
+                    )
+                )
+
+            link_header = resp.headers.get("Link", "")
+            if link_header:
+                has_next = 'rel="next"' in link_header
+            else:
+                has_next = len(raw_reviews) == per_page and per_page > 0
+            if return_etag_info:
+                return records, has_next, new_etag, False
+            return records, has_next
+
+    async def fetch_pull_request_review_comments_page(
+        self,
+        owner: str,
+        repo: str,
+        pull_number: int,
+        page: int = 1,
+        per_page: int = 30,
+        etag: Optional[str] = None,
+        return_etag_info: bool = False,
+    ) -> Any:
+        """Fetch a single page of review comments on a pull request.
+
+        Returns:
+            If return_etag_info=False: (records_list, has_next_page)
+            If return_etag_info=True: (records_list, has_next_page, new_etag, not_modified)
+        """
+        url = f"{self.base_url}/repos/{owner}/{repo}/pulls/{pull_number}/comments"
+        params = {"per_page": per_page, "page": page}
+        headers = self._get_headers(etag=etag)
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(url, headers=headers, params=params)
+            if resp.status_code == 304:
+                return ([], False, etag, True) if return_etag_info else ([], False)
+            if resp.status_code in {404, 410}:
+                return ([], False, None, False) if return_etag_info else ([], False)
+
+            self._check_rate_limit(resp)
+            resp.raise_for_status()
+
+            new_etag = resp.headers.get("ETag")
+            raw_comments = resp.json()
+            if not isinstance(raw_comments, list):
+                return ([], False, new_etag, False) if return_etag_info else ([], False)
+
+            records: List[ReviewCommentRecord] = []
+            for comment in raw_comments:
+                created_raw = comment.get("created_at")
+                if created_raw:
+                    c_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                else:
+                    c_dt = datetime.now(timezone.utc)
+
+                user_info = comment.get("user") or {}
+                author_login = user_info.get("login", "unknown")
+
+                records.append(
+                    ReviewCommentRecord(
+                        id=comment["id"],
+                        pull_request_number=pull_number,
+                        review_id=comment.get("pull_request_review_id"),
+                        author_login=author_login,
+                        path=comment.get("path"),
+                        line=comment.get("line") or comment.get("original_line"),
+                        created_at=c_dt,
+                    )
+                )
+
+            link_header = resp.headers.get("Link", "")
+            if link_header:
+                has_next = 'rel="next"' in link_header
+            else:
+                has_next = len(raw_comments) == per_page and per_page > 0
+            if return_etag_info:
+                return records, has_next, new_etag, False
             return records, has_next
 
     def clone_repository_temporarily(self, repo_url: str, auth_token: Optional[str] = None) -> str:

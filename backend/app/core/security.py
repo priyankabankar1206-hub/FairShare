@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List
 import jwt
@@ -42,11 +43,25 @@ class TokenInvalidError(TokenSecurityError):
 # ==============================================================================
 
 def _get_fernet_instance() -> Fernet:
-    """Derive a valid 32-byte URL-safe base64 Fernet key from settings.FERNET_KEY."""
+    """Derive a valid 32-byte URL-safe base64 Fernet key from settings.FERNET_KEY.
+
+    In production mode, placeholder or insecure keys are strictly forbidden.
+    """
+    if settings.ENVIRONMENT.lower() == "production":
+        if not settings.FERNET_KEY or "placeholder" in settings.FERNET_KEY.lower():
+            raise TokenSecurityError(
+                "Insecure or placeholder FERNET_KEY detected in production. "
+                "A cryptographically secure 32-byte URL-safe base64 key is required."
+            )
+
     raw_key = settings.FERNET_KEY.encode()
     try:
         return Fernet(raw_key)
-    except Exception:
+    except Exception as exc:
+        if settings.ENVIRONMENT.lower() == "production":
+            raise TokenSecurityError(
+                f"Invalid FERNET_KEY format in production: {exc}. Must be a valid 32-byte URL-safe base64 key."
+            ) from exc
         derived_32 = hashlib.sha256(raw_key).digest()
         urlsafe_key = base64.urlsafe_b64encode(derived_32)
         return Fernet(urlsafe_key)
@@ -144,6 +159,31 @@ def decode_access_token(token: str) -> Dict[str, Any]:
         raise TokenExpiredError("Access token has expired") from exc
     except jwt.InvalidTokenError as exc:
         raise TokenInvalidError(f"Access token validation failed: {exc}") from exc
+
+
+def create_link_verification_token(
+    user_id: str,
+    expires_minutes: int = 15,
+) -> str:
+    """Create a short-lived signed token authorizing explicit GitHub account linking."""
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=expires_minutes)
+    payload: Dict[str, Any] = {
+        "sub": user_id,
+        "purpose": "github_link",
+        "jti": uuid.uuid4().hex,
+        "iat": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_link_verification_token(token: str) -> Dict[str, Any]:
+    """Decode and validate a GitHub account-link verification token."""
+    payload = decode_access_token(token)
+    if payload.get("purpose") != "github_link" or not payload.get("sub") or not payload.get("jti"):
+        raise TokenInvalidError("Invalid account-link verification token.")
+    return payload
 
 
 # ==============================================================================

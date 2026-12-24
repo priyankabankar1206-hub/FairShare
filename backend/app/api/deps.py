@@ -12,6 +12,7 @@ Implements:
 from typing import Optional, List, Union, Callable
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.security import (
@@ -19,6 +20,7 @@ from app.core.security import (
     TokenExpiredError,
     TokenInvalidError,
 )
+from app.models.team import Team, TeamMember
 from app.schemas.auth import CurrentUser, UserRole
 from app.db.session import get_db
 from app.services.consent_service import get_consent_service, ConsentService
@@ -109,6 +111,7 @@ require_student = require_role([UserRole.STUDENT, "student"])
 async def verify_team_access(
     team_id: str,
     current_user: CurrentUser = Depends(get_current_user),
+    db: Optional[Session] = Depends(get_db),
 ) -> CurrentUser:
     """Verify team-level authorization.
 
@@ -119,30 +122,64 @@ async def verify_team_access(
     Raises:
         HTTPException 401: Handled by get_current_user if unauthenticated.
         HTTPException 403: If user is authenticated but not authorized for team_id.
+        HTTPException 503: If database check fails due to database unavailability.
     """
     if current_user.is_instructor():
-        # Instructors can access teams assigned to their classes (or wildcard "*" in dev)
-        if team_id not in current_user.managed_team_ids and "*" not in current_user.managed_team_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"Access forbidden: Instructor '{current_user.id}' is not assigned to manage team '{team_id}'. "
-                    f"Assigned teams: {current_user.managed_team_ids}"
-                ),
-            )
-        return current_user
+        # Instructors can access teams assigned via managed_team_ids (or wildcard "*"),
+        # or teams they created (persisted via Team.created_by).
+        if team_id in current_user.managed_team_ids or "*" in current_user.managed_team_ids:
+            return current_user
 
-    # Student verification
-    if team_id not in current_user.team_ids:
+        if db is not None:
+            try:
+                team = db.query(Team).filter(Team.id == team_id).first()
+            except SQLAlchemyError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Database unavailable. Cannot verify team access.",
+                ) from exc
+
+            if team is not None and team.created_by == current_user.id:
+                return current_user
+
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(
-                f"Access forbidden: Student '{current_user.id}' is only authorized to access their own team. "
-                f"Enrolled teams: {current_user.team_ids}"
+                f"Access forbidden: Instructor '{current_user.id}' is not assigned to manage team '{team_id}'. "
+                f"Assigned teams: {current_user.managed_team_ids}"
             ),
         )
 
-    return current_user
+    # Student verification: check JWT claims first, then persisted DB membership
+    if team_id in current_user.team_ids:
+        return current_user
+
+    if db is not None:
+        try:
+            membership = (
+                db.query(TeamMember)
+                .filter(
+                    TeamMember.team_id == team_id,
+                    TeamMember.user_id == current_user.id,
+                )
+                .first()
+            )
+        except SQLAlchemyError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database unavailable. Cannot verify team access.",
+            ) from exc
+
+        if membership is not None:
+            return current_user
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            f"Access forbidden: Student '{current_user.id}' is only authorized to access their own team. "
+            f"Enrolled teams: {current_user.team_ids}"
+        ),
+    )
 
 
 async def require_team_consent(

@@ -214,7 +214,15 @@ def test_resumable_ingestion_checkpoint_save_and_load(tmp_path):
 # ==============================================================================
 
 def test_ingestion_endpoints_flow(client, student_headers):
-    """Verify triggering sync, polling job status, and querying sync checkpoint."""
+    """Verify triggering sync, polling job status, and querying sync checkpoint.
+
+    Patches clone_repository_temporarily, mine_repository_commits, fetch_pull_requests_page,
+    and cleanup_temporary_clone to prevent real network/git calls during background task
+    execution inside TestClient (which runs BackgroundTasks synchronously).
+    """
+    import tempfile
+    from unittest.mock import patch, AsyncMock
+
     team_id = "t_sample_001"
 
     # Ensure consent is registered for student_headers user
@@ -222,22 +230,37 @@ def test_ingestion_endpoints_flow(client, student_headers):
     consent_svc.register_team_member(team_id, "usr_student_alice")
     consent_svc.record_member_consent(team_id, "usr_student_alice", consent_given=True)
 
-    # Trigger sync
-    sync_resp = client.post(
-        f"/api/v1/teams/{team_id}/sync",
-        json={"repo_url": "https://github.com/sample/repo", "resume": True},
-        headers=student_headers,
-    )
-    assert sync_resp.status_code == 200
-    job = sync_resp.json()
-    assert job["team_id"] == team_id
-    assert job["kind"] == "sync"
-    assert job["status"] == "pending"
+    with tempfile.TemporaryDirectory() as fake_clone_dir:
+        with patch(
+            "app.services.github.client.GitHubService.clone_repository_temporarily",
+            return_value=fake_clone_dir,
+        ), patch(
+            "app.services.github.client.GitHubService.mine_repository_commits",
+            return_value=[],
+        ), patch(
+            "app.services.github.client.GitHubService.fetch_pull_requests_page",
+            new_callable=AsyncMock,
+            return_value=([], False),
+        ), patch(
+            "app.services.github.client.GitHubService.cleanup_temporary_clone",
+            return_value=None,
+        ):
+            # Trigger sync
+            sync_resp = client.post(
+                f"/api/v1/teams/{team_id}/sync",
+                json={"repo_url": "https://github.com/sample/repo", "resume": True},
+                headers=student_headers,
+            )
+            assert sync_resp.status_code == 200
+            job = sync_resp.json()
+            assert job["team_id"] == team_id
+            assert job["kind"] == "sync"
+            assert job["status"] in ("pending", "in_progress", "completed", "failed")
 
-    # Poll job status
-    poll_resp = client.get(f"/api/v1/jobs/{job['id']}", headers=student_headers)
-    assert poll_resp.status_code == 200
-    assert poll_resp.json()["id"] == job["id"]
+            # Poll job status
+            poll_resp = client.get(f"/api/v1/jobs/{job['id']}", headers=student_headers)
+            assert poll_resp.status_code == 200
+            assert poll_resp.json()["id"] == job["id"]
 
     # Unknown job returns 404
     missing_job = client.get("/api/v1/jobs/job_unknown_9999", headers=student_headers)

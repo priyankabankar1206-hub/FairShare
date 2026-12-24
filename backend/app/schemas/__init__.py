@@ -37,6 +37,9 @@ from app.schemas.github import (
     FileChange,
     MinedCommit,
     PullRequestRecord,
+    IssueRecord,
+    ReviewRecord,
+    ReviewCommentRecord,
     IngestionCheckpoint,
     SyncTriggerRequest,
 )
@@ -47,6 +50,19 @@ from app.schemas.identity import (
     ManualMappingRequest,
     UnmatchedIdentity,
     IdentityMappingListResponse,
+)
+from app.schemas.note import (
+    NoteKind,
+    NoteCreateRequest,
+    NoteResponse,
+    NoteListResponse,
+)
+from app.schemas.survey import (
+    PeerRatingItem,
+    SurveySubmissionRequest,
+    SurveyRecordResponse,
+    SurveySubmissionResponse,
+    SurveyListResponse,
 )
 
 __all__ = [
@@ -78,6 +94,9 @@ __all__ = [
     "FileChange",
     "MinedCommit",
     "PullRequestRecord",
+    "IssueRecord",
+    "ReviewRecord",
+    "ReviewCommentRecord",
     "IngestionCheckpoint",
     "SyncTriggerRequest",
     "JobResponse",
@@ -86,4 +105,13 @@ __all__ = [
     "ManualMappingRequest",
     "UnmatchedIdentity",
     "IdentityMappingListResponse",
+    "NoteKind",
+    "NoteCreateRequest",
+    "NoteResponse",
+    "NoteListResponse",
+    "PeerRatingItem",
+    "SurveySubmissionRequest",
+    "SurveyRecordResponse",
+    "SurveySubmissionResponse",
+    "SurveyListResponse",
 ]

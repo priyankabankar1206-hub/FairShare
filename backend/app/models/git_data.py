@@ -10,6 +10,9 @@ from app.db.base_class import Base
 
 class Identity(Base):
     __tablename__ = "identities"
+    __table_args__ = (
+        UniqueConstraint("team_id", "git_email", "git_name", name="uq_identities_team_email_name"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     team_id: Mapped[str] = mapped_column(String(36), ForeignKey("teams.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -17,6 +20,9 @@ class Identity(Base):
     git_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     member_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("team_members.id", ondelete="SET NULL"), nullable=True, index=True)
     is_bot: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mapped_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    mapped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_manual: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     # Relationships
     team: Mapped["Team"] = relationship("Team", back_populates="identities")

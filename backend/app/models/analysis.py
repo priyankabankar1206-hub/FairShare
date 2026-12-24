@@ -1,7 +1,7 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, List, Dict, Any
-from sqlalchemy import String, Integer, Float, DateTime, ForeignKey, Text, UniqueConstraint, Index
+from sqlalchemy import String, Integer, Float, Date, DateTime, ForeignKey, Text, UniqueConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
@@ -93,3 +93,37 @@ class Survey(Base):
     team: Mapped["Team"] = relationship("Team", back_populates="surveys")
     rater_member: Mapped["TeamMember"] = relationship("TeamMember", back_populates="rated_surveys", foreign_keys=[rater_member_id])
     ratee_member: Mapped["TeamMember"] = relationship("TeamMember", back_populates="received_surveys", foreign_keys=[ratee_member_id])
+
+
+class ManualWorkLog(Base):
+    __tablename__ = "manual_work_logs"
+    __table_args__ = (
+        UniqueConstraint(
+            "team_id",
+            "member_id",
+            "title",
+            "work_date",
+            name="uq_work_log_member_date_title",
+        ),
+        Index("ix_manual_work_logs_team_status", "team_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    team_id: Mapped[str] = mapped_column(String(36), ForeignKey("teams.id", ondelete="CASCADE"), nullable=False, index=True)
+    member_id: Mapped[str] = mapped_column(String(36), ForeignKey("team_members.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str] = mapped_column(String(50), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    hours: Mapped[float] = mapped_column(Float, nullable=False)
+    work_date: Mapped[date] = mapped_column(Date, nullable=False)
+    evidence_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    reviewed_by: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    review_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    # Relationships
+    team: Mapped["Team"] = relationship("Team", back_populates="work_logs")
+    member: Mapped["TeamMember"] = relationship("TeamMember", back_populates="work_logs")
+    reviewer: Mapped[Optional["User"]] = relationship("User", foreign_keys=[reviewed_by])

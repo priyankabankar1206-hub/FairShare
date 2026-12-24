@@ -54,6 +54,39 @@ class PullRequestRecord(BaseModel):
     comments_count: int = 0
 
 
+class IssueRecord(BaseModel):
+    """GitHub Issue metadata fetched via REST API (excluding pull requests)."""
+    id: int
+    number: int
+    title: str
+    author_login: str
+    state: str = Field(..., description="'open', 'closed'")
+    labels: List[str] = Field(default_factory=list)
+    created_at: datetime
+    closed_at: Optional[datetime] = None
+
+
+class ReviewRecord(BaseModel):
+    """GitHub Pull Request Review metadata fetched via REST API (Section 6.5)."""
+    id: int
+    pull_request_number: int
+    reviewer_login: str
+    state: str = Field(..., description="'APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED'")
+    submitted_at: datetime
+    body: Optional[str] = None
+
+
+class ReviewCommentRecord(BaseModel):
+    """GitHub Pull Request Review Comment metadata fetched via REST API."""
+    id: int
+    pull_request_number: int
+    review_id: Optional[int] = None
+    author_login: str
+    path: Optional[str] = None
+    line: Optional[int] = None
+    created_at: datetime
+
+
 class IngestionCheckpoint(BaseModel):
     """State saved in data/{team_id}/raw/checkpoint.json for resumable sync (Section 7.3)."""
     team_id: str
@@ -61,8 +94,10 @@ class IngestionCheckpoint(BaseModel):
     last_synced_sha: Optional[str] = None
     total_commits_synced: int = 0
     last_pr_page: int = 0
+    last_issue_page: int = 0
     is_completed: bool = False
     updated_at: datetime
+    etags: Dict[str, str] = Field(default_factory=dict)
 
 
 class SyncTriggerRequest(BaseModel):

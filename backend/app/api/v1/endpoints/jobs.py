@@ -1,9 +1,12 @@
+
 """Job orchestration and background sync task endpoints (Section 6.3)."""
 
 from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, verify_team_access, require_team_consent
+from app.db.session import get_db
 from app.schemas.auth import CurrentUser
 from app.schemas.job import JobResponse
 from app.schemas.github import SyncTriggerRequest, IngestionCheckpoint
@@ -24,16 +27,31 @@ async def trigger_team_sync(
     background_tasks: BackgroundTasks,
     payload: Optional[SyncTriggerRequest] = None,
     current_user: CurrentUser = Depends(require_team_consent),
+    db: Optional[Session] = Depends(get_db),
 ) -> JobResponse:
     job_service = get_job_service()
     orchestrator = get_ingestion_orchestrator()
 
     # Determine target repo URL
-    repo_url = (payload.repo_url if payload and payload.repo_url else None) or "https://github.com/sample/repo"
+    repo_url = (
+        payload.repo_url
+        if payload and payload.repo_url
+        else None
+    ) or "https://github.com/sample/repo"
+
     resume = payload.resume if payload is not None else True
 
-    # Create tracked job
-    job = job_service.create_job(team_id=team_id, kind="sync")
+    # Atomically acquire sync job (prevents concurrent duplicate syncs per team)
+    job = job_service.acquire_sync_job(
+        team_id=team_id,
+        details={"step": "queued", "source": "manual_sync"},
+        db=db,
+    )
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A sync job is already in progress for team '{team_id}'.",
+        )
 
     # Dispatch ingestion in background
     background_tasks.add_task(
@@ -58,11 +76,28 @@ async def get_job_status(
 ) -> JobResponse:
     job_service = get_job_service()
     job = job_service.get_job(job_id)
+
     if not job:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Job '{job_id}' not found.",
         )
+
+    # Verify that the authenticated user can access this job's team.
+    if current_user.is_instructor():
+        has_access = (
+            job.team_id in current_user.managed_team_ids
+            or "*" in current_user.managed_team_ids
+        )
+    else:
+        has_access = job.team_id in current_user.team_ids
+
+    if not has_access:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to access this job.",
+        )
+
     return job
 
 
@@ -78,9 +113,11 @@ async def get_sync_checkpoint(
 ) -> Optional[IngestionCheckpoint]:
     orchestrator = get_ingestion_orchestrator()
     ckpt = orchestrator.load_checkpoint(team_id)
+
     if not ckpt:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No sync checkpoint found for team '{team_id}'.",
         )
+
     return ckpt

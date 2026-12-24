@@ -12,12 +12,14 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    github_id: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True, nullable=True)
     github_login: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="student")  # 'student' or 'instructor'
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     # Relationships
     team_memberships: Mapped[List["TeamMember"]] = relationship("TeamMember", back_populates="user")
+    created_teams: Mapped[List["Team"]] = relationship("Team", back_populates="creator", foreign_keys="Team.created_by")
     authored_notes: Mapped[List["Note"]] = relationship("Note", back_populates="author", foreign_keys="Note.author_id")
     audit_logs: Mapped[List["AuditLog"]] = relationship("AuditLog", back_populates="actor")
 
@@ -29,9 +31,11 @@ class Team(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     course: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     repo_url: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     # Cascading relationships to child tables
+    creator: Mapped[Optional["User"]] = relationship("User", back_populates="created_teams", foreign_keys=[created_by])
     members: Mapped[List["TeamMember"]] = relationship("TeamMember", back_populates="team", cascade="all, delete-orphan")
     identities: Mapped[List["Identity"]] = relationship("Identity", back_populates="team", cascade="all, delete-orphan")
     commits: Mapped[List["Commit"]] = relationship("Commit", back_populates="team", cascade="all, delete-orphan")
@@ -41,6 +45,7 @@ class Team(Base):
     alerts: Mapped[List["Alert"]] = relationship("Alert", back_populates="team", cascade="all, delete-orphan")
     notes: Mapped[List["Note"]] = relationship("Note", back_populates="team", cascade="all, delete-orphan")
     surveys: Mapped[List["Survey"]] = relationship("Survey", back_populates="team", cascade="all, delete-orphan")
+    work_logs: Mapped[List["ManualWorkLog"]] = relationship("ManualWorkLog", back_populates="team", cascade="all, delete-orphan", passive_deletes=True)
     jobs: Mapped[List["Job"]] = relationship("Job", back_populates="team", cascade="all, delete-orphan")
 
 
@@ -67,3 +72,4 @@ class TeamMember(Base):
     rated_surveys: Mapped[List["Survey"]] = relationship("Survey", back_populates="rater_member", foreign_keys="Survey.rater_member_id")
     received_surveys: Mapped[List["Survey"]] = relationship("Survey", back_populates="ratee_member", foreign_keys="Survey.ratee_member_id")
     notes: Mapped[List["Note"]] = relationship("Note", back_populates="member", foreign_keys="Note.member_id")
+    work_logs: Mapped[List["ManualWorkLog"]] = relationship("ManualWorkLog", back_populates="member", cascade="all, delete-orphan", passive_deletes=True)

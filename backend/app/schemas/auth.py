@@ -33,6 +33,13 @@ class GitHubAuthCallbackRequest(BaseModel):
     state: Optional[str] = Field(default=None, description="CSRF state parameter")
 
 
+class GitHubLinkRequest(BaseModel):
+    """Payload for explicit verified GitHub account linking."""
+
+    code: str = Field(..., min_length=1, description="GitHub OAuth authorization code")
+    link_token: str = Field(..., min_length=1, description="Admin-issued single-use verification token")
+
+
 class AuthTokenResponse(BaseModel):
     """Session access token response."""
 

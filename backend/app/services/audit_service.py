@@ -13,6 +13,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.models.operational import AuditLog
+from app.models.team import User
 
 logger = logging.getLogger("fairshare.audit")
 if not logger.handlers:
@@ -34,12 +38,48 @@ class AuditLogService:
     def __init__(self):
         self._in_memory_logs: List[AuditLogRecord] = []
 
+    def _ensure_actor_user(
+        self,
+        db: Session,
+        actor_id: str,
+        actor_login: Optional[str] = None,
+        actor_role: Optional[str] = None,
+    ) -> None:
+        """Ensure actor_id exists in `users` without overwriting existing users."""
+        existing = db.query(User).filter(User.id == actor_id).first()
+        if existing is not None:
+            return
+
+        candidate_login = (actor_login or actor_id).strip()[:100] or f"user_{uuid.uuid4().hex[:8]}"
+        conflict = db.query(User).filter(User.github_login == candidate_login).first()
+        if conflict is not None:
+            suffix = f"_{uuid.uuid4().hex[:6]}"
+            candidate_login = f"{candidate_login[: 100 - len(suffix)]}{suffix}"
+
+        normalized_role = (
+            "instructor"
+            if actor_role and actor_role.strip().lower() == "instructor"
+            else "student"
+        )
+
+        db.add(
+            User(
+                id=actor_id,
+                github_login=candidate_login,
+                role=normalized_role,
+            )
+        )
+        db.flush()
+
     def log_action(
         self,
         actor_id: str,
         action: str,
         target: str,
         details: Optional[Dict[str, Any]] = None,
+        db: Optional[Session] = None,
+        actor_login: Optional[str] = None,
+        actor_role: Optional[str] = None,
     ) -> str:
         """Create and record an audit log entry.
 
@@ -48,6 +88,9 @@ class AuditLogService:
             action: Standard action verb (e.g. 'CONSENT_GRANTED', 'TEAM_DELETED').
             target: Identifier of the target resource (e.g. 'team:t_001').
             details: Optional metadata dictionary.
+            db: Optional SQLAlchemy session for persisting to `audit_log`.
+            actor_login: Optional GitHub login for missing-actor User creation.
+            actor_role: Optional role ('student' or 'instructor') for missing-actor User creation.
 
         Returns:
             str: Unique audit log identifier.
@@ -64,8 +107,33 @@ class AuditLogService:
             f"target={record.target} at={record.at.isoformat()}"
         )
 
-        # Hook for Database Teammate:
-        # self._persist_to_database(record)
+        if db is not None:
+            try:
+                self._ensure_actor_user(
+                    db,
+                    actor_id,
+                    actor_login=actor_login,
+                    actor_role=actor_role,
+                )
+                db.add(
+                    AuditLog(
+                        id=record.id,
+                        actor_id=actor_id,
+                        action=action[:100],
+                        target=target[:200],
+                        at=record.at,
+                    )
+                )
+                db.commit()
+            except Exception as exc:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                logger.warning(
+                    f"[AUDIT] Failed to persist audit log '{record.id}' to PostgreSQL: {exc}"
+                )
+
         return record.id
 
     def get_logs_for_target(self, target: str) -> List[AuditLogRecord]:

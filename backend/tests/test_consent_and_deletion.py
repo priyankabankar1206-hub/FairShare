@@ -118,10 +118,43 @@ def test_analysis_blocked_without_consent(client):
 # ==============================================================================
 
 def test_authorized_deletion_cleans_files_and_reports_status(client):
-    """Authorized team member can delete team data, cleaning files and recording audit."""
-    team_id = "team_delete_test"
+    """Authorized team member can delete team data from PostgreSQL + disk and record audit."""
+    import uuid
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.config import settings
+    from app.db.session import get_db
+    from app.main import app
+    from app.models.team import Team, TeamMember, User
+
+    test_db_url = settings.DATABASE_URL.rsplit("/", 1)[0] + "/fairshare_test_db"
+    test_engine = create_engine(test_db_url, pool_pre_ping=True, future=True)
+    TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+
+    team_id = f"team_delete_test_{uuid.uuid4().hex[:8]}"
+    user_id = f"usr_owner_{uuid.uuid4().hex[:8]}"
+
+    seed_db = TestSessionLocal()
+    try:
+        seed_db.add(User(id=user_id, github_login=f"gh_{user_id}", role="student"))
+        seed_db.add(Team(id=team_id, name="Delete Test Team", course="CS 401", repo_url="https://github.com/test/del"))
+        seed_db.flush()
+        seed_db.add(TeamMember(id=str(uuid.uuid4()), team_id=team_id, user_id=user_id, consent_at=None))
+        seed_db.commit()
+    finally:
+        seed_db.close()
+
+    def _override_get_db():
+        db = TestSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+
     token = create_access_token(
-        subject="usr_owner",
+        subject=user_id,
         role="student",
         team_ids=[team_id],
     )
@@ -134,24 +167,43 @@ def test_authorized_deletion_cleans_files_and_reports_status(client):
     sample_file.write_text("{\"raw\": true}")
     assert sample_file.exists()
 
-    # Request deletion
-    del_res = client.delete(f"/api/v1/teams/{team_id}/data", headers=headers)
-    assert del_res.status_code == 200
-    report = del_res.json()
+    try:
+        # Request deletion
+        del_res = client.delete(f"/api/v1/teams/{team_id}/data", headers=headers)
+        assert del_res.status_code == 200
+        report = del_res.json()
 
-    assert report["team_id"] == team_id
-    assert report["filesystem_cleaned"] is True
-    # Verify file was actually purged
-    assert not sample_file.exists()
-    assert not (Path("data") / team_id).exists()
+        assert report["team_id"] == team_id
+        assert report["status"] == "completed"
+        assert report["filesystem_cleaned"] is True
+        assert report["database_status"] == "cascaded_database_deletion_executed"
+        # Verify file was actually purged
+        assert not sample_file.exists()
+        assert not (Path("data") / team_id).exists()
 
-    # Honest reporting: DB is not connected, so status must state pending DB connection
-    assert "pending_database_connection" in report["database_status"]
+        # Verify Team row removed from PostgreSQL while User row is preserved
+        verify_db = TestSessionLocal()
+        try:
+            assert verify_db.get(Team, team_id) is None
+            assert verify_db.get(User, user_id) is not None
+        finally:
+            verify_db.close()
 
-    # Audit log entry created
-    audit = get_audit_service()
-    del_logs = audit.get_logs_for_target(f"team:{team_id}")
-    assert any(log.action == "TEAM_DATA_DELETED" for log in del_logs)
+        # Audit log entry created
+        audit = get_audit_service()
+        del_logs = audit.get_logs_for_target(f"team:{team_id}")
+        assert any(log.action == "TEAM_DATA_DELETED" for log in del_logs)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        cleanup_db = TestSessionLocal()
+        try:
+            cleanup_db.query(TeamMember).filter(TeamMember.team_id == team_id).delete()
+            cleanup_db.query(Team).filter(Team.id == team_id).delete()
+            cleanup_db.query(User).filter(User.id == user_id).delete()
+            cleanup_db.commit()
+        finally:
+            cleanup_db.close()
+        test_engine.dispose()
 
 
 def test_unauthorized_deletion_forbidden(client):
