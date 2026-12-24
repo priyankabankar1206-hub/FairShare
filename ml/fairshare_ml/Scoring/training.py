@@ -182,7 +182,7 @@ def train(corpus_dir, out_dir, config: TrainConfig | None = None, log=print, exp
         log(json.dumps(record))
 
     extra = {"train": {k: v for k, v in asdict(config).items() if k != "net"}, "corpus": str(corpus_dir),
-             "mined": str(mined_dir) if mined_dir is not None else None, "n_train_mined": n_mined,
+             "mined": str(mined_dir) if mined_dir is not None else None, "val_mined": [e.folder.name for e in mined_val], "n_train_mined": n_mined,
              "n_train": len(train_set), "n_val": len(val), "val_examples": [f.name for f in order[:n_val]]}
     extra["model_version"] = config.model_version
     save_model(model, out_dir, extra)
