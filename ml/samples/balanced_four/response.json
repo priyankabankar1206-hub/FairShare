@@ -1,0 +1,148 @@
+{
+ "team_id": "balanced_four",
+ "model_version": "lite-0.2",
+ "as_of": "2026-02-15",
+ "members": [
+  {
+   "member_id": "m_0",
+   "share": 0.27952628163530174,
+   "facets": {
+    "code": 0.29124236252545826,
+    "review": 0.21973929236499068,
+    "testing": 0.5454545454545454,
+    "docs": 0.225,
+    "coordination": 0.25
+   },
+   "flags": [],
+   "evidence": [
+    {
+     "commit": "5f3b03b",
+     "reason": "Added 18 code lines (complexity +7); 94% of added lines survive"
+    },
+    {
+     "commit": "b5edc5b",
+     "reason": "Added 16 code lines (complexity +6); 100% of added lines survive"
+    },
+    {
+     "commit": "93305fd",
+     "reason": "Added 16 code lines (complexity +6); 100% of added lines survive"
+    },
+    {
+     "commit": "b9171b5",
+     "reason": "Added 14 code lines (complexity +5); 100% of added lines survive"
+    },
+    {
+     "commit": "0c1b032",
+     "reason": "Added 14 code lines (complexity +5); 100% of added lines survive"
+    }
+   ]
+  },
+  {
+   "member_id": "m_1",
+   "share": 0.1956521739130435,
+   "facets": {
+    "code": 0.18533604887983707,
+    "review": 0.24394785847299813,
+    "testing": 0.0,
+    "docs": 0.25,
+    "coordination": 0.25
+   },
+   "flags": [],
+   "evidence": [
+    {
+     "commit": "3b9c633",
+     "reason": "Added 14 code lines (complexity +5); 100% of added lines survive"
+    },
+    {
+     "commit": "cdc8f28",
+     "reason": "Added 10 code lines (complexity +4); 100% of added lines survive"
+    },
+    {
+     "commit": "2dc94d6",
+     "reason": "Added 10 code lines (complexity +3); 100% of added lines survive"
+    },
+    {
+     "commit": "d29b04c",
+     "reason": "Added 10 code lines (complexity +3); 100% of added lines survive"
+    },
+    {
+     "commit": "1d1f3d9",
+     "reason": "Added 12 code lines (complexity +4); 67% of added lines survive"
+    }
+   ]
+  },
+  {
+   "member_id": "m_2",
+   "share": 0.23880597014925373,
+   "facets": {
+    "code": 0.2215885947046843,
+    "review": 0.3202979515828678,
+    "testing": 0.09090909090909091,
+    "docs": 0.3,
+    "coordination": 0.25
+   },
+   "flags": [],
+   "evidence": [
+    {
+     "commit": "466c374",
+     "reason": "Added 20 code lines (complexity +8); 100% of added lines survive"
+    },
+    {
+     "commit": "fb587fb",
+     "reason": "Added 14 code lines (complexity +5); 100% of added lines survive"
+    },
+    {
+     "commit": "bf62921",
+     "reason": "Added 10 code lines (complexity +4); 100% of added lines survive"
+    },
+    {
+     "commit": "7ef7fca",
+     "reason": "Added 10 code lines (complexity +4); 100% of added lines survive"
+    },
+    {
+     "commit": "3b079d5",
+     "reason": "Added 9 code lines (complexity +4); 100% of added lines survive"
+    }
+   ]
+  },
+  {
+   "member_id": "m_3",
+   "share": 0.28601557430240104,
+   "facets": {
+    "code": 0.3018329938900204,
+    "review": 0.21601489757914338,
+    "testing": 0.36363636363636365,
+    "docs": 0.225,
+    "coordination": 0.25
+   },
+   "flags": [],
+   "evidence": [
+    {
+     "commit": "726e3f3",
+     "reason": "Added 18 code lines (complexity +7); 100% of added lines survive"
+    },
+    {
+     "commit": "19d2b30",
+     "reason": "Added 18 code lines (complexity +7); 100% of added lines survive"
+    },
+    {
+     "commit": "3c3e0e2",
+     "reason": "Added 16 code lines (complexity +6); 100% of added lines survive"
+    },
+    {
+     "commit": "7658e9f",
+     "reason": "Added 14 code lines (complexity +5); 100% of added lines survive"
+    },
+    {
+     "commit": "283d259",
+     "reason": "Added 14 code lines (complexity +5); 100% of added lines survive"
+    }
+   ]
+  }
+ ],
+ "imbalance": {
+  "gini": 0.07795262816353017,
+  "label": "balanced"
+ },
+ "warnings": []
+}

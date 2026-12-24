@@ -143,7 +143,7 @@ def load_example(path) -> dict:
     return {
         "base": RepoGraph.load_npz(path / "base.npz"),
         "gamed": {n: (RepoGraph.load_npz(path / f"{n}.npz"), p) for n, p in meta["transforms"].items()},
-        "plus": RepoGraph.load_npz(path / "plus.npz"),
+        "plus": RepoGraph.load_npz(path / "plus.npz") if (path / "plus.npz").exists() else None,
         "minus": RepoGraph.load_npz(path / "minus.npz") if (path / "minus.npz").exists() else None,
         "meta": meta,
     }

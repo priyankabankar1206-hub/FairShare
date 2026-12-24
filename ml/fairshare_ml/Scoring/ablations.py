@@ -86,11 +86,11 @@ def apply_mask(data, mask: dict | None):
     return out
 
 
-METRICS = ["val_gsi", "val_gws", "val_gws_removal", "truth"]
+METRICS = ["val_gsi", "val_gws", "val_gws_removal", "truth", "val_gsi_mined"]
 
 
 def run_ablations(corpus_dir, out_root, names=None, seeds=(0, 1, 2, 3, 4), base: TrainConfig | None = None,
-                  experiment_log=None, log=print) -> pd.DataFrame:
+                  experiment_log=None, log=print, mined_dir=None) -> pd.DataFrame:
     """
     Train every named variant (default: all) with every seed on one corpus and return the summary
     table (one row per variant: mean and std over seeds of the validation metrics; see METRICS).
@@ -110,7 +110,8 @@ def run_ablations(corpus_dir, out_root, names=None, seeds=(0, 1, 2, 3, 4), base:
                 history = [json.loads(l) for l in (folder / "history.jsonl").read_text().splitlines()]
             else:
                 log(f"training {name} seed {seed}")
-                history = train(corpus_dir, folder, config, log=lambda s: None, experiment_log=experiment_log, run_name=name)["history"]
+                history = train(corpus_dir, folder, config, log=lambda s: None, experiment_log=experiment_log, run_name=name,
+                                mined_dir=mined_dir)["history"]
             metrics = {k: history[-1][k] for k in METRICS if k in history[-1]}
             records.append({"name": name, "seed": seed, "metrics": metrics})
     table = summarise(records)

@@ -32,17 +32,18 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--semantic-dim", type=int, default=0, help="768 when the corpus was built with an encoder")
     parser.add_argument("--log", default="experiments/log.jsonl")
+    parser.add_argument("--mined", help="folder of examples from real repositories (build_mined.py), invariance only")
     args = parser.parse_args()
 
     base = TrainConfig(epochs=args.epochs, lr=args.lr, batch_size=args.batch_size, seed=args.seed,
                        net=NetConfig(semantic_dim=args.semantic_dim))
     if args.ablations:
         names = args.names.split(",") if args.names else None
-        table = run_ablations(args.corpus, args.out, names, tuple(range(args.seeds)), base, args.log)
+        table = run_ablations(args.corpus, args.out, names, tuple(range(args.seeds)), base, args.log, mined_dir=args.mined)
         print(table.round(4).to_string())
         return
     config = replace(ablation_config(args.variant, base), model_version=args.variant)
-    result = train(args.corpus, args.out, config, experiment_log=args.log, run_name=args.variant)
+    result = train(args.corpus, args.out, config, experiment_log=args.log, run_name=args.variant, mined_dir=args.mined)
     last = result["history"][-1]
     print(f"\n{args.variant}: {result['n_train']} train / {result['n_val']} validation examples")
     print({k: round(v, 4) for k, v in last.items()})

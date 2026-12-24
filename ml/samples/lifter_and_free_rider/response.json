@@ -1,0 +1,93 @@
+{
+ "team_id": "lifter_and_free_rider",
+ "model_version": "lite-0.2",
+ "as_of": "2026-02-14",
+ "members": [
+  {
+   "member_id": "m_0",
+   "share": 0.7173820654483638,
+   "facets": {
+    "code": 0.7325120985481742,
+    "review": 0.15555555555555556,
+    "testing": 0.48,
+    "docs": 0.0,
+    "coordination": 0.5
+   },
+   "flags": [],
+   "evidence": [
+    {
+     "commit": "9d44720",
+     "reason": "Added 30 code lines (complexity +12); 100% of added lines survive"
+    },
+    {
+     "commit": "a8d312a",
+     "reason": "Added 26 code lines (complexity +10); 100% of added lines survive"
+    },
+    {
+     "commit": "2893ac9",
+     "reason": "Added 24 code lines (complexity +9); 100% of added lines survive"
+    },
+    {
+     "commit": "ab97efd",
+     "reason": "Added 22 code lines (complexity +9); 100% of added lines survive"
+    },
+    {
+     "commit": "e541dd1",
+     "reason": "Added 22 code lines (complexity +9); 100% of added lines survive"
+    }
+   ]
+  },
+  {
+   "member_id": "m_1",
+   "share": 0.2826179345516362,
+   "facets": {
+    "code": 0.26748790145182577,
+    "review": 0.8444444444444444,
+    "testing": 0.52,
+    "docs": 1.0,
+    "coordination": 0.5
+   },
+   "flags": [],
+   "evidence": [
+    {
+     "commit": "bb41b0b",
+     "reason": "Added 16 code lines (complexity +6); 100% of added lines survive"
+    },
+    {
+     "commit": "eeb539b",
+     "reason": "Added 16 code lines (complexity +6); 100% of added lines survive"
+    },
+    {
+     "commit": "10c8acc",
+     "reason": "Added 15 code lines (complexity +6); 100% of added lines survive"
+    },
+    {
+     "commit": "3939784",
+     "reason": "Added 14 code lines (complexity +5); 100% of added lines survive"
+    },
+    {
+     "commit": "f2dcf22",
+     "reason": "Added 14 code lines (complexity +5); 100% of added lines survive"
+    }
+   ]
+  },
+  {
+   "member_id": "m_2",
+   "share": 0.0,
+   "facets": {
+    "code": 0.0,
+    "review": 0.0,
+    "testing": 0.0,
+    "docs": 0.0,
+    "coordination": 0.0
+   },
+   "flags": [],
+   "evidence": []
+  }
+ ],
+ "imbalance": {
+  "gini": 0.4782547102989092,
+  "label": "at risk"
+ },
+ "warnings": []
+}

@@ -1,0 +1,171 @@
+{
+  "$defs": {
+    "Evidence": {
+      "properties": {
+        "commit": {
+          "title": "Commit",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit",
+        "reason"
+      ],
+      "title": "Evidence",
+      "type": "object"
+    },
+    "Facets": {
+      "properties": {
+        "code": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Code",
+          "type": "number"
+        },
+        "review": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Review",
+          "type": "number"
+        },
+        "testing": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Testing",
+          "type": "number"
+        },
+        "docs": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Docs",
+          "type": "number"
+        },
+        "coordination": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Coordination",
+          "type": "number"
+        }
+      },
+      "required": [
+        "code",
+        "review",
+        "testing",
+        "docs",
+        "coordination"
+      ],
+      "title": "Facets",
+      "type": "object"
+    },
+    "Imbalance": {
+      "properties": {
+        "gini": {
+          "minimum": 0,
+          "title": "Gini",
+          "type": "number"
+        },
+        "label": {
+          "enum": [
+            "balanced",
+            "watch",
+            "at risk"
+          ],
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "gini",
+        "label"
+      ],
+      "title": "Imbalance",
+      "type": "object"
+    },
+    "MemberReport": {
+      "properties": {
+        "member_id": {
+          "title": "Member Id",
+          "type": "string"
+        },
+        "share": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Share",
+          "type": "number"
+        },
+        "facets": {
+          "$ref": "#/$defs/Facets"
+        },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "title": "Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "member_id",
+        "share",
+        "facets",
+        "flags",
+        "evidence"
+      ],
+      "title": "MemberReport",
+      "type": "object"
+    }
+  },
+  "description": "What the ML package returns. Shares add up to 1, except with the warning 'insufficient_data' (all 0).",
+  "properties": {
+    "team_id": {
+      "title": "Team Id",
+      "type": "string"
+    },
+    "model_version": {
+      "title": "Model Version",
+      "type": "string"
+    },
+    "as_of": {
+      "title": "As Of",
+      "type": "string"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/$defs/MemberReport"
+      },
+      "title": "Members",
+      "type": "array"
+    },
+    "imbalance": {
+      "$ref": "#/$defs/Imbalance"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "team_id",
+    "model_version",
+    "as_of",
+    "members",
+    "imbalance",
+    "warnings"
+  ],
+  "title": "AnalyzeResponse",
+  "type": "object"
+}

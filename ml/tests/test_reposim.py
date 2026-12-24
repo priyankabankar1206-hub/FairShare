@@ -234,11 +234,12 @@ class TestWriteRepo:
             if path.endswith(".py"):
                 assert total == expected.get(path, 0), path
 
-    def test_formatting_commits_are_found_as_whitespace_only(self, written):
-        """Every 'Format code' commit is flagged no_op by the hygiene filter, and no other is."""
+    def test_formatting_comment_and_rename_commits_are_found_as_no_ops(self, written):
+        """Every 'Format code', 'Add comments' and 'Rename variables' commit is flagged no_op, and no other is."""
         sim, repo = written
         flags = extract_features(str(repo))["flag"]
-        assert int((flags == "no_op").sum()) == sum(c.message == "Format code" for c in sim.commits)
+        no_op_kinds = ("Format code", "Add comments", "Rename variables")
+        assert [f == "no_op" for f in flags] == [c.message in no_op_kinds for c in sim.commits]
 
 
 class TestGroundTruth:

@@ -60,11 +60,13 @@ class Example:
         self.folder = Path(folder)
         self.base = apply_mask(raw["base"].to_heterodata(), mask)
         self.gamed = {name: (apply_mask(graph.to_heterodata(), mask), person) for name, (graph, person) in raw["gamed"].items()}
-        self.plus = apply_mask(raw["plus"].to_heterodata(), mask)
-        self.person_plus = raw["meta"]["person_plus"]
+        # mined examples have no injected work and no known effort: invariance only
+        self.plus = apply_mask(raw["plus"].to_heterodata(), mask) if raw["plus"] is not None else None
+        self.person_plus = raw["meta"].get("person_plus")
         self.minus = apply_mask(raw["minus"].to_heterodata(), mask) if raw["minus"] is not None else None
         self.person_minus = raw["meta"].get("person_minus")
-        self.truth_base = torch.tensor(raw["meta"]["truth_base"], dtype=torch.float32)
+        truth = raw["meta"].get("truth_base")
+        self.truth_base = torch.tensor(truth, dtype=torch.float32) if truth is not None else None
 
 
 def evaluate(model: FairShareNet, examples: list) -> dict:
@@ -84,7 +86,8 @@ def evaluate(model: FairShareNet, examples: list) -> dict:
             base = model(example.base)["share"]
             for name, (graph, _) in example.gamed.items():
                 per_transform.setdefault(name, []).append(float((model(graph)["share"] - base).abs().mean()))
-            gains.append(float(model(example.plus)["share"][example.person_plus] - base[example.person_plus]))
+            if example.plus is not None:
+                gains.append(float(model(example.plus)["share"][example.person_plus] - base[example.person_plus]))
             if example.minus is not None:
                 drops.append(float(base[example.person_minus] - model(example.minus)["share"][example.person_minus]))
     mean = lambda xs: sum(xs) / len(xs) if xs else 0.0
@@ -99,7 +102,7 @@ def evaluate(model: FairShareNet, examples: list) -> dict:
 def _loss_for(model, example: Example, config: TrainConfig):
     base = model(example.base)["share"]
     gamed = [model(graph)["share"] for graph, _ in example.gamed.values()]
-    plus = model(example.plus)["share"]
+    plus = model(example.plus)["share"] if example.plus is not None else None
     minus = model(example.minus)["share"] if example.minus is not None else None
     return total_loss(base, gamed, plus, example.person_plus, config.weights, config.margin, truth=example.truth_base,
                       minus=minus, person_minus=example.person_minus)
@@ -114,7 +117,7 @@ def build_model(config: TrainConfig):
     raise ValueError(f"unknown model {config.model!r}; use 'hgt' or 'sage'")
 
 
-def train(corpus_dir, out_dir, config: TrainConfig | None = None, log=print, experiment_log=None, run_name: str | None = None) -> dict:
+def train(corpus_dir, out_dir, config: TrainConfig | None = None, log=print, experiment_log=None, run_name: str | None = None, mined_dir=None) -> dict:
     """
     Train on the corpus and save the model to out_dir (see net.save_model: never overwrites).
 
@@ -123,6 +126,9 @@ def train(corpus_dir, out_dir, config: TrainConfig | None = None, log=print, exp
     loss parts and the validation gsi / gws). Returns {"history": [...], "n_train", "n_val"}.
     experiment_log: path of a JSON-lines file; the run is appended to it (see experiments.log_run)
     under run_name (default: the model_version).
+    mined_dir: folder of examples from real repositories (mined_data.py). They are split into training
+    and validation separately, so the simulated split is the same with and without them, and history
+    then also has val_gsi_mined (gaming movement on the held-out real repositories).
     """
     config = config or TrainConfig()
     folders = corpus_folders(corpus_dir)
@@ -139,6 +145,16 @@ def train(corpus_dir, out_dir, config: TrainConfig | None = None, log=print, exp
     n_val = max(1, round(len(order) * config.val_fraction))
     val = [Example(f, config.mask) for f in order[:n_val]]
     train_set = [Example(f, config.mask) for f in order[n_val:]]
+    mined_val, n_mined = [], 0
+    if mined_dir is not None:
+        mined = corpus_folders(mined_dir)
+        if len(mined) < 2:
+            raise ValueError(f"need at least 2 finished examples in {mined_dir}, found {len(mined)}")
+        random.Random(config.seed).shuffle(mined)
+        cut = max(1, round(len(mined) * config.val_fraction))
+        mined_val = [Example(f, config.mask) for f in mined[:cut]]
+        train_set += [Example(f, config.mask) for f in mined[cut:]]
+        n_mined = len(mined) - cut
 
     model = build_model(config)
     optimiser = torch.optim.AdamW(model.parameters(), lr=config.lr, weight_decay=config.weight_decay)
@@ -160,10 +176,13 @@ def train(corpus_dir, out_dir, config: TrainConfig | None = None, log=print, exp
             optimiser.step()
         record = {"epoch": epoch, **{k: v / len(train_set) for k, v in sums.items()}, **{
             f"val_{k}": v for k, v in evaluate(model, val).items() if k != "gsi_by_transform"}}
+        if mined_val:
+            record["val_gsi_mined"] = evaluate(model, mined_val)["gsi"]
         history.append(record)
         log(json.dumps(record))
 
     extra = {"train": {k: v for k, v in asdict(config).items() if k != "net"}, "corpus": str(corpus_dir),
+             "mined": str(mined_dir) if mined_dir is not None else None, "n_train_mined": n_mined,
              "n_train": len(train_set), "n_val": len(val), "val_examples": [f.name for f in order[:n_val]]}
     extra["model_version"] = config.model_version
     save_model(model, out_dir, extra)
@@ -171,6 +190,7 @@ def train(corpus_dir, out_dir, config: TrainConfig | None = None, log=print, exp
     if experiment_log:
         from fairshare_ml.scoring.experiments import log_run
         final = {k: v for k, v in history[-1].items() if k != "epoch"}
-        log_run(experiment_log, run_name or config.model_version, {**asdict(config), "epochs_run": len(history)}, final,
+        log_run(experiment_log, run_name or config.model_version, {**asdict(config), "epochs_run": len(history), "mined": extra["mined"],
+                                                         "n_train_mined": n_mined}, final,
                 out_dir, corpus_dir, seed=config.seed)
-    return {"history": history, "n_train": len(train_set), "n_val": len(val)}
+    return {"history": history, "n_train": len(train_set), "n_val": len(val), "n_train_mined": n_mined}

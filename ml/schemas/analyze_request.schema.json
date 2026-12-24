@@ -1,0 +1,267 @@
+{
+  "$defs": {
+    "Issue": {
+      "properties": {
+        "number": {
+          "title": "Number",
+          "type": "integer"
+        },
+        "author": {
+          "title": "Author",
+          "type": "string"
+        },
+        "opened_at": {
+          "title": "Opened At",
+          "type": "string"
+        },
+        "labels": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "closed_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Closed At"
+        }
+      },
+      "required": [
+        "number",
+        "author",
+        "opened_at"
+      ],
+      "title": "Issue",
+      "type": "object"
+    },
+    "Member": {
+      "properties": {
+        "member_id": {
+          "minLength": 1,
+          "title": "Member Id",
+          "type": "string"
+        },
+        "emails": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Emails",
+          "type": "array"
+        }
+      },
+      "required": [
+        "member_id",
+        "emails"
+      ],
+      "title": "Member",
+      "type": "object"
+    },
+    "PullRequest": {
+      "properties": {
+        "number": {
+          "title": "Number",
+          "type": "integer"
+        },
+        "author": {
+          "title": "Author",
+          "type": "string"
+        },
+        "opened_at": {
+          "title": "Opened At",
+          "type": "string"
+        },
+        "merged_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Merged At"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State"
+        },
+        "additions": {
+          "default": 0,
+          "title": "Additions",
+          "type": "integer"
+        },
+        "deletions": {
+          "default": 0,
+          "title": "Deletions",
+          "type": "integer"
+        },
+        "review_rounds": {
+          "default": 0,
+          "title": "Review Rounds",
+          "type": "integer"
+        },
+        "commits": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Commits",
+          "type": "array"
+        },
+        "closes": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Closes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "number",
+        "author",
+        "opened_at"
+      ],
+      "title": "PullRequest",
+      "type": "object"
+    },
+    "Review": {
+      "properties": {
+        "pr": {
+          "title": "Pr",
+          "type": "integer"
+        },
+        "reviewer": {
+          "title": "Reviewer",
+          "type": "string"
+        },
+        "author": {
+          "title": "Author",
+          "type": "string"
+        },
+        "comments": {
+          "minimum": 0,
+          "title": "Comments",
+          "type": "integer"
+        },
+        "state": {
+          "title": "State",
+          "type": "string"
+        },
+        "submitted_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Submitted At"
+        }
+      },
+      "required": [
+        "pr",
+        "reviewer",
+        "author",
+        "comments",
+        "state"
+      ],
+      "title": "Review",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "What the backend sends. reviews, pull_requests and issues are optional (they come from the GitHub API).",
+  "properties": {
+    "team_id": {
+      "minLength": 1,
+      "title": "Team Id",
+      "type": "string"
+    },
+    "repo_path": {
+      "minLength": 1,
+      "title": "Repo Path",
+      "type": "string"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/$defs/Member"
+      },
+      "minItems": 1,
+      "title": "Members",
+      "type": "array"
+    },
+    "reviews": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/Review"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reviews"
+    },
+    "pull_requests": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pull Requests"
+    },
+    "issues": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Issues"
+    }
+  },
+  "required": [
+    "team_id",
+    "repo_path",
+    "members"
+  ],
+  "title": "AnalyzeRequest",
+  "type": "object"
+}

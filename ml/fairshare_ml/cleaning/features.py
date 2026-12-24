@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 from pydriller import Repository
+from fairshare_ml.cleaning.noop import ignore_revs_file, read_syntax_noop_commits
 
 from fairshare_ml.cleaning.hygiene import flag_commits, is_generated_path
 from fairshare_ml.cleaning.read_commits import (
@@ -104,10 +105,16 @@ def _text_files(repo_path: str) -> list[str]:
     return files
 
 
-def _blame_lines(repo_path: str, path: str) -> list[tuple[str, str]]:
-    """(commit, text) for every line of a file at HEAD, in order. Empty if blame fails."""
+def _blame_lines(repo_path: str, path: str, ignore_file: str | None = None) -> list[tuple[str, str]]:
+    """
+    (commit, text) for every line of a file at HEAD, in order. Empty if blame fails.
+
+    ignore_file - a file of commit hashes whose changes blame must look through (git 2.23 or newer):
+    lines they only reformatted or renamed stay with the person who wrote them.
+    """
+    ignore = ["--ignore-revs-file", ignore_file] if ignore_file else []
     blame = subprocess.run(
-        ["git", "-C", repo_path, "blame", "-w", "--line-porcelain", "HEAD", "--", path],
+        ["git", "-C", repo_path, "blame", "-w", *ignore, "--line-porcelain", "HEAD", "--", path],
         capture_output=True,
     )
     if blame.returncode != 0:
@@ -122,29 +129,31 @@ def _blame_lines(repo_path: str, path: str) -> list[tuple[str, str]]:
     return rows
 
 
-def read_survival(repo_path: str) -> pd.DataFrame:
+def read_survival(repo_path: str, ignore_commits=frozenset()) -> pd.DataFrame:
     """
     Which commit wrote each line that is still in the final code (HEAD).
 
     Returns one row per (commit, kind of file) with 'surviving_lines'
     (columns: hash, kind, surviving_lines). Generated and binary files are
     skipped. Blame ignores whitespace changes (-w), so re-indenting a line
-    does not move it to a new owner.
+    does not move it to a new owner, and it looks through `ignore_commits`
+    (the no-op commits), so renamed or re-commented lines keep their writer.
     """
     validate_repo_path(repo_path)
 
     counts: Counter = Counter()
-    for path in _text_files(repo_path):
-        if is_generated_path(path):
-            continue
-        kind = file_kind(path)
-        counts.update((sha, kind) for sha, _ in _blame_lines(repo_path, path))
+    with ignore_revs_file(ignore_commits) as ignore:
+        for path in _text_files(repo_path):
+            if is_generated_path(path):
+                continue
+            kind = file_kind(path)
+            counts.update((sha, kind) for sha, _ in _blame_lines(repo_path, path, ignore))
 
     rows = [{"hash": h, "kind": k, "surviving_lines": n} for (h, k), n in counts.items()]
     return pd.DataFrame(rows, columns=["hash", "kind", "surviving_lines"])
 
 
-def read_duplicates(repo_path: str, order: dict) -> pd.DataFrame:
+def read_duplicates(repo_path: str, order: dict, ignore_commits=frozenset()) -> pd.DataFrame:
     """
     Lines at HEAD that sit inside a copy of a function written earlier.
 
@@ -160,14 +169,15 @@ def read_duplicates(repo_path: str, order: dict) -> pd.DataFrame:
     validate_repo_path(repo_path)
 
     files, copies = {}, []
-    for path in _text_files(repo_path):
-        if is_generated_path(path) or language_for(path) is None:
-            continue
-        rows = _blame_lines(repo_path, path)
-        files[path] = rows
-        for span in parse_functions(path, "\n".join(text for _, text in rows)):
-            rank = min(order.get(sha, len(order)) for sha, _ in rows[span.start - 1:span.end])
-            copies.append((span.digest, (rank, path, span.start), span))
+    with ignore_revs_file(ignore_commits) as ignore:
+        for path in _text_files(repo_path):
+            if is_generated_path(path) or language_for(path) is None:
+                continue
+            rows = _blame_lines(repo_path, path, ignore)
+            files[path] = rows
+            for span in parse_functions(path, "\n".join(text for _, text in rows)):
+                rank = min(order.get(sha, len(order)) for sha, _ in rows[span.start - 1:span.end])
+                copies.append((span.digest, (rank, path, span.start), span))
 
     original: dict = {}
     for digest, key, _ in copies:
@@ -266,12 +276,10 @@ def extract_features(repo_path: str, commits: list[dict] | None = None) -> pd.Da
         return pd.DataFrame(columns=FEATURE_COLUMNS)
 
     file_changes = pd.DataFrame(read_file_changes(repo_path), columns=FILE_CHANGE_COLUMNS)
-    flagged = flag_commits(
-        pd.DataFrame(commits), file_changes,
-        frozenset(read_whitespace_only_commits(repo_path)),
-    )
+    no_ops = frozenset(read_whitespace_only_commits(repo_path)) | frozenset(read_syntax_noop_commits(repo_path))
+    flagged = flag_commits(pd.DataFrame(commits), file_changes, no_ops)
     complexity = pd.DataFrame(
         read_complexity(repo_path), columns=["hash", "path", "complexity_delta"]
     )
-    duplicates = read_duplicates(repo_path, {c["hash"]: i for i, c in enumerate(commits)})
-    return build_features(flagged, file_changes, complexity, read_survival(repo_path), duplicates)
+    duplicates = read_duplicates(repo_path, {c["hash"]: i for i, c in enumerate(commits)}, no_ops)
+    return build_features(flagged, file_changes, complexity, read_survival(repo_path, no_ops), duplicates)

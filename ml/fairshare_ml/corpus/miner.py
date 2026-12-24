@@ -358,10 +358,11 @@ def mine(out_dir, target: int = 120, queries=None, config: MinerConfig = MinerCo
     return write_corpus_table(out)
 
 
-def clone_accepted(out_dir, dest, workers: int = 4, log=print) -> list[Path]:
+def clone_accepted(out_dir, dest, workers: int = 4, log=print, only: set | None = None) -> list[Path]:
     """
     Full clones of every accepted repository in <dest>/<owner>__<name>, checked out at the screened
     commit (head_sha). Existing complete clones are kept. Returns the folders.
+    only: full names ("owner/name") to clone; None clones everything.
     """
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
@@ -384,4 +385,4 @@ def clone_accepted(out_dir, dest, workers: int = 4, log=print) -> list[Path]:
         return folder
 
     with ThreadPoolExecutor(workers) as pool:
-        return [f for f in pool.map(one, read_corpus(out_dir)) if f]
+        return [f for f in pool.map(one, [r for r in read_corpus(out_dir) if only is None or r["full_name"] in only]) if f]
