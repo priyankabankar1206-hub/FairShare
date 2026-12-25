@@ -86,7 +86,8 @@ def model_info(model_dir=None) -> dict:
     net = config.get("net", {})
     return {"kind": "net", "model_version": config.get("model_version", "net"), "available": True, "problem": None,
             "model_type": config.get("model_type", "hgt"), "semantic_dim": net.get("semantic_dim", 0),
-            "n_train": config.get("n_train"), "n_val": config.get("n_val"), "corpus": config.get("corpus"), "model_dir": str(folder)}
+            "n_train": config.get("n_train"), "n_val": config.get("n_val"), "corpus": config.get("corpus"), "model_dir": str(folder),
+            "n_train_mined": config.get("n_train_mined", 0)}
 
 
 def model_card(model_dir=None) -> dict:

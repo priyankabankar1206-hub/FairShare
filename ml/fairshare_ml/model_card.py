@@ -5,8 +5,53 @@ The model card: how scores are made and what they cannot see (a required page of
     print(render_markdown(card))                       # or the same as Markdown text
 
 Only statements that are true of the code and of the tests that have been run go in here. Update VALIDATION when
-real-team evidence exists, and add the trained model's measured numbers when a model is released.
+real-team evidence exists. Measured numbers are never typed in: write_model_card.py copies them from the output
+of run_benchmark.py into <model folder>/results.json (a trained model) or fairshare_ml/measured_results.json (Lite).
 """
+import csv
+import json
+from pathlib import Path
+
+LITE_RESULTS = Path(__file__).with_name("measured_results.json")
+LITE_METHOD = "B7 FairShare-Lite"
+# benchmark table -> heading on the card
+RESULT_TABLES = {"gaming": "Gaming: mean share movement on simulated teams (lower is better)",
+                 "genuine": "Real work added or removed on simulated teams",
+                 "mined": "Gaming on real open-source repositories"}
+
+
+def read_results(results_dir, method: str) -> dict:
+    """
+    {"method", "teams", "tables": {name: {column: text}}, "peer": rows or None} for one method, copied
+    from the files run_benchmark.py wrote. ValueError if the folder has no row for that method.
+    """
+    folder = Path(results_dir)
+
+    def rows(name):
+        path = folder / f"{name}.csv"
+        if not path.exists():
+            return []
+        with path.open(newline="", encoding="utf-8") as handle:
+            return list(csv.DictReader(handle))
+
+    tables, seen = {}, set()
+    for name in RESULT_TABLES:
+        for row in rows(name):
+            seen.add(row["method"])
+            if row["method"] == method:
+                tables[name] = {k: v for k, v in row.items() if k != "method"}
+    if "gaming" not in tables:
+        raise ValueError(f"no results for {method!r} in {folder}; methods there: {sorted(seen)}")
+    teams = len({row["team"] for row in rows("rows")})
+    peer = rows("peer") if method != LITE_METHOD else []
+    return {"method": method, "teams": teams, "tables": tables, "peer": peer or None}
+
+
+def _results_for(info: dict, net: bool) -> dict | None:
+    if net and not info.get("model_dir"):
+        return None
+    path = Path(info["model_dir"]) / "results.json" if net else LITE_RESULTS
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 NOTICE = "FairShare supports a human decision. A score is never a mark, and every score comes with an explanation a person can check."
 
 LIMITS = [
@@ -64,12 +109,17 @@ def build_model_card(info: dict) -> dict:
     if net:
         card["training"] = {
             "model_type": info.get("model_type"), "examples_for_training": info.get("n_train"), "examples_for_validation": info.get("n_val"),
-            "data": "Simulated repositories with known effort and their gamed copies" + (" and open-source repositories" if info.get("corpus") and "mined" in str(info["corpus"]) else ""),
+            "data": "Simulated repositories with known effort and their gamed copies" + (" and open-source repositories" if info.get("n_train_mined") else ""),
             "uses_code_change_vectors": bool(info.get("semantic_dim")),
         }
-        card["limits"].append("The model was trained on simulated and open-source histories; its agreement with real student teams has not been measured.")
+        card["limits"].append("The model was trained without real student teams; its agreement with real student teams has not been measured.")
     else:
         card["limits"].append("FairShare-Lite counts unused code and copies of very small functions as work; the trained model is meant to remove this weakness.")
+    results = _results_for(info, bool(net))
+    if results:
+        card["results"] = results
+        if results.get("peer"):
+            card["validation"]["real_student_teams"] = "Compared with peer ratings; see Measured results below."
     return card
 
 
@@ -81,4 +131,13 @@ def render_markdown(card: dict) -> str:
     if "training" in card:
         lines += ["## Training", *[f"- {k.replace('_', ' ')}: {v}" for k, v in card["training"].items()], ""]
     lines += ["## Validation status", *[f"- **{k.replace('_', ' ')}:** {v}" for k, v in card["validation"].items()], ""]
+    if "results" in card:
+        results = card["results"]
+        lines += ["## Measured results", f"{results['method']}, {results['teams']} simulated test teams. "
+                  "Intervals are 95% bootstrap over teams.", ""]
+        for name, values in results["tables"].items():
+            lines += [f"### {RESULT_TABLES[name]}", *[f"- {k}: {v}" for k, v in values.items()], ""]
+        if results.get("peer"):
+            lines += ["### Agreement with peer ratings (error, lower is better)",
+                      *[f"- {r['scorer']}: {r['error']} (95% interval {r['low']} to {r['high']})" for r in results["peer"]], ""]
     return "\n".join(lines)
