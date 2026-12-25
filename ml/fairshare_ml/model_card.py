@@ -112,7 +112,11 @@ def build_model_card(info: dict) -> dict:
             "data": "Simulated repositories with known effort and their gamed copies" + (" and open-source repositories" if info.get("n_train_mined") else ""),
             "uses_code_change_vectors": bool(info.get("semantic_dim")),
         }
-        card["limits"].append("The model was trained without real student teams; its agreement with real student teams has not been measured.")
+        if info.get("n_real_teams"):
+            card["training"]["real_teams_for_fine_tuning"] = info["n_real_teams"]
+            card["limits"].append("The model was fine-tuned on a small number of real student teams and may not fit other courses.")
+        else:
+            card["limits"].append("The model was trained without real student teams; its agreement with real student teams has not been measured.")
     else:
         card["limits"].append("FairShare-Lite counts unused code and copies of very small functions as work; the trained model is meant to remove this weakness.")
     results = _results_for(info, bool(net))
