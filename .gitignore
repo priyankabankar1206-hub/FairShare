@@ -16,3 +16,6 @@ __pycache__/
 *.csv
 data/
 *.png
+
+ml/data/mined/
+ml/data/corpus*/
