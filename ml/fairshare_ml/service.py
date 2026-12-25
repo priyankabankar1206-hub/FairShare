@@ -6,6 +6,7 @@ The functions the backend calls (one import, stable signatures). Everything else
     service.analyze(request)                       # POST /teams/{id}/sync  ->  scores JSON (see contract.py)
     service.analyze_weekly(request)                # GET  /teams/{id}/scores?week=
     service.evidence_for(request, "m_1")           # GET  /teams/{id}/members/{mid}/evidence
+    service.early_warnings(request)                # GET  /teams/{id}/warnings
     service.gaming_demo(request, "T3", "m_1")      # POST /demo/gaming
     service.cache_key(request)                     # 'cache results per team and last commit'
     service.model_info()                           # what is running: Lite, or which trained model
@@ -32,7 +33,8 @@ from pathlib import Path
 
 from fairshare_ml.benchmark.gaming import TRANSFORM_INFO, TransformNotApplicable, apply_transform, find_person, load_history
 from fairshare_ml.cleaning.read_commits import read_commits
-from fairshare_ml.early_warning.snapshots import _reviews_until, iter_weekly_checkouts
+from fairshare_ml.early_warning.alerts import load_forecaster, person_warnings, team_forecast
+from fairshare_ml.early_warning.snapshots import _reviews_until, iter_weekly_checkouts, replay_weekly
 from fairshare_ml.explain.evidence import repository_evidence
 from fairshare_ml.fsutil import remove_tree
 from fairshare_ml.inference import FACETS, _check_request, analyze_repository, gini_coefficient, imbalance_label
@@ -264,6 +266,52 @@ def gaming_demo(request: dict, move: str, member_id: str, seed: int = 0, model_d
         remove_tree(tmp)
     change = {b["member_id"]: a["share"] - b["share"] for b, a in zip(before["members"], after["members"])}
     return {"move": move, "name": TRANSFORM_INFO[move], "member_id": member_id, "before": before, "after": after, "share_change": change}
+
+
+# ---------------------------------------------------------------------------------- early warning
+
+def early_warnings(request: dict, forecaster_path=None, progress=None) -> dict:
+    """
+    Warnings about where the project is heading (GET /teams/{id}/warnings). Uses FairShare-Lite week by
+    week, so run it as a background job and cache it (see cache_key).
+
+    Returns {"team_id", "as_of", "weeks", "forecast": see alerts.team_forecast or None,
+             "members": [{"member_id", "warnings": [{"type", "text", "facts"}]}], "warnings": [...]}.
+    forecast is None, and members is empty, when there is too little history ("insufficient_data").
+    forecaster_path (default: env FAIRSHARE_FORECASTER) is a learned model saved as JSON; without one,
+    or if it cannot be read ("forecaster_unavailable"), the simple imbalance rule is used.
+    None of the thresholds has been validated on real teams.
+    """
+    _check_request(request)
+    _tick(progress, "weeks", 0.0)
+    snapshots = replay_weekly(request)
+    result = {"team_id": request["team_id"], "as_of": snapshots[-1]["as_of"] if snapshots else None,
+              "weeks": len(snapshots), "forecast": None, "members": [], "warnings": []}
+    if not snapshots or "insufficient_data" in snapshots[-1]["warnings"]:
+        result["warnings"].append("insufficient_data")
+        _tick(progress, "done", 1.0)
+        return result
+    result["warnings"] += snapshots[-1]["warnings"]
+
+    forecaster = None
+    path = forecaster_path or os.environ.get("FAIRSHARE_FORECASTER")
+    if path:
+        try:
+            forecaster = load_forecaster(path)
+        except (OSError, ValueError, KeyError):
+            result["warnings"].append("forecaster_unavailable")
+
+    owner = {e.strip().lower(): m["member_id"] for m in request["members"] for e in m["emails"]}
+    commits = read_commits(request["repo_path"])
+    last: dict = {}
+    for commit in commits:
+        member = owner.get(commit["author_email"].strip().lower())
+        if member is not None:
+            last[member] = max(commit["author_date"], last.get(member, commit["author_date"]))
+    result["members"] = person_warnings(snapshots, last, max(c["author_date"] for c in commits))
+    result["forecast"] = team_forecast(snapshots, forecaster)
+    _tick(progress, "done", 1.0)
+    return result
 
 
 # ----------------------------------------------------------------------------------------- caching

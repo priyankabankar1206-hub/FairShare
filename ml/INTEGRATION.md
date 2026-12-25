@@ -134,6 +134,6 @@ and temporary folders. It never stores or logs names, e-mails or tokens. Delete 
 * The trained model is not ready yet. Lite is easy to fool in two ways: dumping unused code (+0.19 share in our test) and copying files of very small functions (+0.13).
 * Scores are not yet validated against real student teams (no peer data yet). The model card says so; keep that text on the model-card page.
 * Evidence is ranked by Lite points; attention-based ranking arrives with the trained model.
-* Per-person warnings (falling share, long inactivity) and an early-warning forecast are not exposed by the service (the forecaster exists in `fairshare_ml.early_warning`, only tested on simulated teams; a simple rule "alert when imbalance is already high" worked as well as the learned one).
+* `service.early_warnings(request)` (`GET /teams/{id}/warnings`) returns per-person warnings and a team forecast. The thresholds are placeholders, tested only on simulated teams; by default the forecast is the rule "imbalance is already high".
 * Commits on side branches of merge-commit workflows are credited to whoever merged them. Squash or rebase workflows are credited correctly.
 * Contract policy: fields are only ever added, never changed or removed, without agreeing it with you first.

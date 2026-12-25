@@ -16,10 +16,8 @@ from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from fairshare_ml.early_warning.features import FEATURE_NAMES, feature_matrix
+from fairshare_ml.early_warning.features import FEATURE_NAMES, FINAL_GINI_LABEL, feature_matrix
 from fairshare_ml.inference import gini_coefficient
-
-FINAL_GINI_LABEL = 0.40  # 'at risk' cut-off from the project documentation (placeholder)
 
 
 def final_label(snapshots: list[dict], threshold: float = FINAL_GINI_LABEL) -> int:

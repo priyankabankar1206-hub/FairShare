@@ -5,6 +5,8 @@ import numpy as np
 
 from fairshare_ml.inference import gini_coefficient
 
+FINAL_GINI_LABEL = 0.40  # 'at risk' cut-off from the project documentation (placeholder)
+
 FEATURE_NAMES = [
     "week", "gini_now", "gini_trend_3w", "top_share", "min_share",
     "share_trend_min_3w", "share_trend_top_3w",
