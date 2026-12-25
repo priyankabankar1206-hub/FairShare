@@ -176,17 +176,56 @@ def analyze_weekly(request: dict, model_dir=None, progress=None, encoder=None, d
     return results
 
 
-def evidence_for(request: dict, member_id: str, max_items: int = 5, reword=None) -> dict:
+def evidence_for(request: dict, member_id: str, max_items: int = 5, reword=None, model_dir=None,
+                 method: str = "attention", encoder=None, data_dir="data", strict=False) -> dict:
     """
     The 'why this score' list for one member: {"member_id", "score_source", "items": [...], "subgraph": {...}}.
     Items have type, text (a plain sentence built from the facts), facts, importance and rank. `reword` may be a
     function text -> text (a language model); a sentence with any number not in its facts is rejected.
-    Ranking uses FairShare-Lite points until the trained model supplies attention weights.
+
+    Without a trained model the ranking uses FairShare-Lite points (score_source "lite_points").
+    With one (model_dir or FAIRSHARE_MODEL_DIR) it uses `method` "attention" or "explainer"
+    (score_source "model", plus "method"), and reviews can appear. If the model cannot be used the Lite
+    ranking is returned, unless strict=True. encoder and data_dir are as in analyze().
     """
     _check_request(request)
     if member_id not in {m["member_id"] for m in request["members"]}:
         raise ValueError(f"unknown member_id: {member_id}")
+    folder = _model_dir(model_dir)
+    if folder:
+        try:
+            return _model_evidence(request, member_id, folder, method, max_items, reword, encoder, data_dir)
+        except Exception:
+            if strict:
+                raise
     return repository_evidence(request, max_items=max_items, reword=reword)[member_id]
+
+
+def _model_evidence(request, member_id, folder, method, max_items, reword, encoder, data_dir) -> dict:
+    from fairshare_ml.explain.model_importance import model_importance
+    from fairshare_ml.graph.graph_builder import build_graph
+
+    model, config = _load(folder)
+    embeddings = None
+    if config.get("net", {}).get("semantic_dim", 0):
+        if not encoder:
+            raise ValueError("the model uses code-change vectors: pass encoder=...")
+        from fairshare_ml.encoder.embeddings import embed_for_request, make_encoder
+        embeddings = embed_for_request(request, make_encoder(encoder), data_dir)
+    importance = model_importance(model, build_graph(request, embeddings=embeddings), member_id, method)
+
+    mine: dict = {}  # pull request -> the member's review of it (comments added up, last state)
+    for review in request.get("reviews") or []:
+        key = f"pr:{review['pr']}"
+        if review["reviewer"] == member_id and key in importance:
+            item = mine.setdefault(key, {"pr": review["pr"], "comments": 0, "author": review["author"],
+                                         "importance": importance[key]})
+            item["comments"] += review["comments"]
+            item["state"] = str(review["state"]).lower()
+    result = repository_evidence(request, importance=importance, reviews={member_id: list(mine.values())},
+                                 reword=reword, max_items=max_items)[member_id]
+    result["method"] = method
+    return result
 
 
 # ---------------------------------------------------------------------------------------- the demo

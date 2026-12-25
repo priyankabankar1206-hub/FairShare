@@ -1,12 +1,11 @@
-matplotlib==3.10.8
-pandas==2.3.1
-PyDriller==2.12
-pytest==9.0.3
-tree-sitter
-tree-sitter-python
-tree-sitter-java
-tree-sitter-javascript
-tree-sitter-typescript
-numpy
-scikit-learn
-black
+# Runtime: what the backend needs to run FairShare-Lite and call fairshare_ml.service (also: pip install .)
+# System requirement: the `git` program, version 2.23 or newer, and Python 3.11 or newer.
+pandas>=2.0
+numpy>=1.26
+PyDriller>=2.5
+tree-sitter>=0.23
+tree-sitter-python>=0.23
+tree-sitter-java>=0.23
+tree-sitter-javascript>=0.23
+tree-sitter-typescript>=0.23
+pydantic>=2.5

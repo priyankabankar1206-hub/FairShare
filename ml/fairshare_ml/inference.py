@@ -95,7 +95,7 @@ def _evidence(rows: pd.DataFrame) -> list[dict]:
     ]
 
 
-def analyze_repository(request: dict) -> dict:
+def analyze_repository(request: dict, progress=None) -> dict:
     """
     Score every team member's contribution in a local git repository.
 
@@ -120,11 +120,19 @@ def analyze_repository(request: dict) -> dict:
     (committed lock files or build output), 'whitespace_only' (a commit that
     only changed whitespace) and 'split_commits' (a burst of tiny commits).
 
+    'whitespace_only' also covers commits that only change comments or consistently rename
+    names (the flag name is kept so the contract does not change).
+
+    progress - optional function (stage: str, fraction: float) called a few times while the
+    analysis runs, fractions growing from 0 to 1 (for a job-progress endpoint).
+
     Raises ValueError for a malformed request, and the errors of
     read_commits() (FileNotFoundError, NotADirectoryError, ValueError) for a
     bad repo_path.
     """
+    tick = progress or (lambda stage, fraction: None)
     _check_request(request)
+    tick("reading_history", 0.02)
     members = request["members"]
     member_ids = [member["member_id"] for member in members]
     email_to_member = {
@@ -134,7 +142,9 @@ def analyze_repository(request: dict) -> dict:
     }
 
     commits = read_commits(request["repo_path"])
+    tick("cleaning_and_features", 0.05)
     scored = commit_points(extract_features(request["repo_path"], commits))
+    tick("scoring", 0.85)
     scored["member_id"] = scored["author_email"].map(_normalise).map(email_to_member)
 
     real_people = ~scored["flag"].isin(["bot", "merge"])
@@ -189,6 +199,7 @@ def analyze_repository(request: dict) -> dict:
         if commits else date.today().isoformat()
     )
 
+    tick("done", 1.0)
     return {
         "team_id": request["team_id"],
         "model_version": version,
